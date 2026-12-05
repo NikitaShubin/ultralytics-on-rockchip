@@ -522,6 +522,25 @@ RKNN-деплой отложен по решению пользователя. �
   трекером+ReID ~10.5-11.0; CMC=sof на живой камере чуть медленнее CMC=off
   (те же ~0.5 fps — как на people.mp4). Поника порога det до 0.1 не менял fps.
 
+### MIPI CSI-камеры (Orange Pi 5 Pro)
+
+- **Зачем нужен DT-оверлей**: шлейфовые камеры (MIPI CSI) не видны как USB-устройства —
+  их физика описана в device-tree. Базовый DTB держит `csi2-dphy*` в `disabled`, поэтому
+  драйверы сенсоров (`ov13850`/`ov13855` встроены в ядро) не грузятся, i2c-шины камер
+  (`i2c-7` = CAM1, `i2c-3` = CAM2 на OPi 5 Pro) не опрашиваются (сенсор без питания/клока
+  не отвечает), `/dev/mediaN` и `/dev/videoN` не создаются. Оверлей `rk3588-opi5pro-cam1/2`
+  включает i2c/MIPI/rkcif/rkisp и разъёмы камер — после перезагрузки ядро само поднимает
+  сенсор и создаёт V4L2-узлы.
+- **`tools/csi_cameras.py`** + `make csi-status|csi-enable|csi-check` — идемпотентная
+  реконфигурация: `status` (плата, `overlays=`, `csi2-dphy*`, `/dev`, драйверы),
+  `enable` (добавляет `overlays=opi5pro-cam1 opi5pro-cam2` в `/boot/orangepiEnv.txt`
+  с бэкапом `.bak-csi-<ts>`), `check` (после ребута: сенсоры + V4L2-узлы). Запуск через
+  privileged-контейнер (`-v /boot:/boot -v /dev:/dev -v /sys/module:/sys/module:ro`) —
+  sudo на хосте не нужен, `/proc/device-tree` общий с ядром.
+- Штатные оверлеи поддерживают сенсоры OV13850 (i2c 0x10) / OV13855 (0x36) + VCM —
+  официальные 13MP «4K» модули Orange Pi (90°/180° FOV). Для других сенсоров нужен
+  свой DT-оверлей (драйверы imx415/imx464/gc8034/ov5695 в ядре есть, оверлеев нет).
+
 ### Next Move
 0. **Трекинг: Фазы 1–4 — NPU-ReID маршрут РАБОТАЕТ** (fps-equal, int8 NPU corr 1.0 к эталону
    swdee). Дефолт compose: TRACKER=on + TRACKER_REID=on. Открыто: полевая LONG-оценка

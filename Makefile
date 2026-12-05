@@ -1,4 +1,25 @@
-.PHONY: bench bench-pilot bench-model report
+.PHONY: bench bench-pilot bench-model report csi-status csi-enable csi-check
+
+# MIPI CSI-камеры (Orange Pi 5 Pro): штатные DT-оверлеи cam1/cam2.
+# Запуск в privileged-контейнере: /boot пишется от root (sudo на хосте
+# не нужен). /proc/device-tree — общий с ядром, /dev и /sys.module — с хоста.
+CSI_DOCKER = docker run --rm --privileged \
+	-v /boot:/boot -v /dev:/dev -v /sys/module:/sys/module:ro \
+	-v "$(CURDIR)/tools:/tools:ro" \
+	--entrypoint python3 percept-percept:latest /tools/csi_cameras.py
+
+# Текущее состояние: board, overlays=, csi2-dphy, /dev/media*, /dev/video*
+csi-status:
+	$(CSI_DOCKER) status
+
+# Включить штатные оверлеи камер (с бэкапом orangepiEnv.txt); нужен reboot.
+csi-enable:
+	$(CSI_DOCKER) enable
+
+# Проверка после перезагрузки: поднялись ли сенсоры и V4L2-узлы.
+csi-check:
+	$(CSI_DOCKER) check
+
 
 # Полный прогон всех моделей из benchmark/results (convert+validate+bench+eval)
 # + автогенерация отчёта в benchmark/results/report/ (make_report.py).
