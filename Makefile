@@ -1,4 +1,4 @@
-.PHONY: bench bench-pilot bench-model report csi-status csi-enable csi-check
+.PHONY: bench bench-pilot bench-model report csi-status csi-enable csi-check csi-probe
 
 # MIPI CSI-камеры (Orange Pi 5 Pro): штатные DT-оверлеи cam1/cam2.
 # Запуск в privileged-контейнере: /boot пишется от root (sudo на хосте
@@ -19,6 +19,12 @@ csi-enable:
 # Проверка после перезагрузки: поднялись ли сенсоры и V4L2-узлы.
 csi-check:
 	$(CSI_DOCKER) check
+
+# Отладка шлейфа: скан шин камер, bind драйвера, dmesg, вердикт.
+# Живой детектор (шевелить шлейф и смотреть): make csi-probe CSI_PROBE_ARGS='--watch 2'
+CSI_PROBE_ARGS ?=
+csi-probe:
+	$(CSI_DOCKER) probe $(CSI_PROBE_ARGS)
 
 
 # Полный прогон всех моделей из benchmark/results (convert+validate+bench+eval)
