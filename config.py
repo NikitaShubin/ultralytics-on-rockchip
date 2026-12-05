@@ -31,6 +31,7 @@ class WebMode(IntEnum):
 class CameraMode(StrEnum):
     AUTO = 'auto'
     USB = 'usb'
+    CSI = 'csi'
     FILE = 'file'
     IP = 'ip'
 
@@ -59,6 +60,11 @@ class Config:
         self.cam_resolution: str = os.environ.get('CAM_RESOLUTION', 'model')
         self.cam_source: str = os.environ.get('CAM_SOURCE', '')
         self.cam_fps: int = int(os.environ.get('CAM_FPS', '30'))
+        # MIPI CSI (IMX415 через rkcif): CAM_CSI_GAIN — фиксированное усиление
+        # сенсора (0..240, шаг 0.3 дБ), -1 = авто-экспозиция; CAM_CSI_VTS —
+        # длина кадра в строках (2250..9000): больше = длиннее выдержка и ниже fps.
+        self.cam_csi_gain: int = int(os.environ.get('CAM_CSI_GAIN', '-1'))
+        self.cam_csi_vts: int = int(os.environ.get('CAM_CSI_VTS', '3000'))
         # Трекинг (по умолчанию выключен — деплой работает без него):
         # TRACKER=on|off; TRACKER_CMC — компенсация движения камеры sof|off;
         # TRACKER_REID — нейро-ReID (osnet, RKNN/ONNX), Фаза 2: off now.

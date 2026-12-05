@@ -34,12 +34,16 @@ services:
       - ./websocket_server.py:/app/websocket_server.py
       - ./templates:/app/templates:ro
       - ./benchmark:/app/benchmark:rw
+      # Модели из кэша бенчмарка (MODEL_DIR=/app/cache/<модель>) — чтобы
+      # запускать сервис на любой сконвертированной модели без копирования.
+      - ./cache:/app/cache:ro
       - ./datasets:/app/datasets:ro
       # Временная замена камеры: каталог с видеофайлами (см. CAM_MODE/CAM_SOURCE)
       - ./video:/app/video:ro
     environment:
       - BACKEND=${BACKEND:-npu}
       - MODEL=${MODEL:-}
+      - MODEL_DIR=${MODEL_DIR:-/app/model}
       - WEB_MODE=${WEB_MODE:-2}
       - CAM_MODE=${CAM_MODE:-auto}
       # Замена камеры видеофайлом (медленная отладка): CAM_MODE=file
@@ -50,6 +54,10 @@ services:
       # Разрешение захвата: model — рабочее разрешение модели (input_size),
       # source — максимальное разрешение камеры; 0 = авто (не задано явно)
       - CAM_RESOLUTION=${CAM_RESOLUTION:-model}
+      # MIPI CSI (IMX415, CAM1): усиление сенсора 0..240 (-1 = авто) и длина
+      # кадра в строках (2250..9000; больше = длиннее выдержка и ниже fps).
+      - CAM_CSI_GAIN=${CAM_CSI_GAIN:--1}
+      - CAM_CSI_VTS=${CAM_CSI_VTS:-3000}
       - TEST_MODE=${TEST_MODE:-1}
       - JPEG_QUALITY=${JPEG_QUALITY:-85}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}

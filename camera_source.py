@@ -1,9 +1,15 @@
-"""Абстракция источника изображения: USB, файл и авто-определение."""
+"""Абстракция источника изображения: USB, MIPI CSI, файл и авто-определение."""
 
 from __future__ import annotations
 
+import ctypes
+import fcntl
 import logging
+import math
+import mmap
 import os
+import select
+import struct
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -123,6 +129,11 @@ class USBCamera(CameraSource):
         """Поиск и открытие доступной USB камеры."""
         for dev in sorted(Path('/dev').glob('video[0-9]*')):
             dev_str = str(dev)
+            name = _v4l2_name(dev_str)
+            # Узлы rkcif/rkisp — это MIPI CSI (сырой Bayer), не USB-камера:
+            # их обрабатывает CsiRawCamera, иначе в кадр попадёт «сырьё».
+            if name.startswith(('stream_cif', 'rkcif', 'rkisp')):
+                continue
             if self._try_device(dev_str):
                 self._device = dev_str
                 self._start_thread()
@@ -417,6 +428,497 @@ class USBCamera(CameraSource):
         return f'usb:{self._device}'
 
 
+# --- MIPI CSI (rkcif + IMX415): сырой Bayer и свой мини-ISP -----------------
+#
+# Штатный ISP (rkisp) без 3A-сервера rkaiq отдаёт чёрный кадр: rkaiq в образе
+# нет, IQ-файла imx415 тоже. Поэтому берём сырой поток с CIF (узел
+# stream_cif_mipi_id0, 12-bit Bayer с шагом 5888 байт) и делаем распаковку,
+# дебайер, баланс белого и авто-экспозицию/усиление сами. У вендорного
+# драйвера imx415 нет V4L2-контролов экспозиции, поэтому пишем регистры
+# сенсора по i2c (0x3050 SHR0, 0x3024 VTS, 0x3090 усиление, шаг 0.3 дБ).
+
+_V4L2_CAPTURE_MPLANE = 9
+_V4L2_MEMORY_MMAP = 1
+_VIDIOC_G_FMT = 0xC0D05604
+_VIDIOC_REQBUFS = 0xC0145608
+_VIDIOC_QUERYBUF = 0xC0585609
+_VIDIOC_QBUF = 0xC058560F
+_VIDIOC_DQBUF = 0xC0585611
+_VIDIOC_STREAMON = 0x40045612
+_VIDIOC_STREAMOFF = 0x40045613
+
+# Порядок Байера -> код OpenCV. У IMX415 на этой плате csi2 отдаёт GB/RG.
+_CSI_BAYER_CODES = {
+    'RG12': cv2.COLOR_BayerRG2BGR,
+    'BG12': cv2.COLOR_BayerBG2BGR,
+    'GB12': cv2.COLOR_BayerGB2BGR,
+    'GR12': cv2.COLOR_BayerGR2BGR,
+}
+
+_IMX415_ADDR = 0x1A
+_IMX415_CHIP_ID_REG = 0x311A
+# До старта потока драйвер видит 0xE0, после применения mode-таблицы — 0xE7.
+_IMX415_CHIP_IDS = (0xE0, 0xE7)
+_IMX_REG_VTS = 0x3024   # 24-bit LE: длина кадра в строках
+_IMX_REG_GAIN = 0x3090  # 16-bit LE: аналоговое усиление, 0.3 дБ на шаг
+_CSI_GAIN_MAX = 240     # 0xF0: ~72 дБ
+_CSI_VTS_MIN = 2250
+_CSI_VTS_MAX = 9000
+_CSI_AE_TARGET = 900.0  # средняя яркость 12-битного кадра
+
+
+class _Timeval(ctypes.Structure):
+    _fields_ = [('tv_sec', ctypes.c_long), ('tv_usec', ctypes.c_long)]
+
+
+class _Timecode(ctypes.Structure):
+    _fields_ = [
+        ('type', ctypes.c_uint32),
+        ('flags', ctypes.c_uint32),
+        ('frames', ctypes.c_uint8),
+        ('seconds', ctypes.c_uint8),
+        ('minutes', ctypes.c_uint8),
+        ('hours', ctypes.c_uint8),
+        ('userbits', ctypes.c_uint8 * 4),
+    ]
+
+
+class _V4L2Plane(ctypes.Structure):
+    _fields_ = [
+        ('bytesused', ctypes.c_uint32),
+        ('length', ctypes.c_uint32),
+        ('m', ctypes.c_uint64),
+        ('data_offset', ctypes.c_uint32),
+        ('reserved', ctypes.c_uint32 * 11),
+    ]
+
+
+class _V4L2Buffer(ctypes.Structure):
+    _fields_ = [
+        ('index', ctypes.c_uint32),
+        ('type', ctypes.c_uint32),
+        ('bytesused', ctypes.c_uint32),
+        ('flags', ctypes.c_uint32),
+        ('field', ctypes.c_uint32),
+        ('timestamp', _Timeval),
+        ('timecode', _Timecode),
+        ('sequence', ctypes.c_uint32),
+        ('memory', ctypes.c_uint32),
+        ('m', ctypes.c_uint64),
+        ('length', ctypes.c_uint32),
+        ('reserved2', ctypes.c_uint32),
+        ('request', ctypes.c_uint32),
+        ('reserved', ctypes.c_uint32),
+    ]
+
+
+class _V4L2ReqBufs(ctypes.Structure):
+    _fields_ = [
+        ('count', ctypes.c_uint32),
+        ('type', ctypes.c_uint32),
+        ('memory', ctypes.c_uint32),
+        ('capabilities', ctypes.c_uint32),
+        ('flags', ctypes.c_uint8),
+        ('reserved', ctypes.c_uint8 * 3),
+    ]
+
+
+class _I2CMsg(ctypes.Structure):
+    _fields_ = [
+        ('addr', ctypes.c_uint16),
+        ('flags', ctypes.c_uint16),
+        ('len', ctypes.c_uint16),
+        ('buf', ctypes.c_void_p),
+    ]
+
+
+class _I2CRdwr(ctypes.Structure):
+    _fields_ = [('msgs', ctypes.POINTER(_I2CMsg)), ('nmsgs', ctypes.c_uint32)]
+
+
+def _v4l2_name(dev: str) -> str:
+    """Имя узла V4L2 из sysfs (пустое, если недоступно)."""
+    try:
+        return (Path('/sys/class/video4linux') / Path(dev).name / 'name').read_text().strip()
+    except OSError:
+        return ''
+
+
+class _CsiI2C:
+    """Доступ к регистрам сенсора по i2c в обход драйвера (I2C_RDWR)."""
+
+    _I2C_RDWR = 0x0707
+    _I2C_M_RD = 0x0001
+
+    def __init__(self, path: str, addr: int = _IMX415_ADDR) -> None:
+        self.path = path
+        self.addr = addr
+        self.fd = os.open(path, os.O_RDWR)
+
+    def _xfer(self, ops: list[tuple[bool, bytes]]) -> list[bytes]:
+        msgs = (_I2CMsg * len(ops))()
+        keep = []
+        for i, (is_write, data) in enumerate(ops):
+            buf = ctypes.create_string_buffer(bytes(data), len(data))
+            keep.append(buf)
+            msgs[i].addr = self.addr
+            msgs[i].flags = 0 if is_write else self._I2C_M_RD
+            msgs[i].len = len(data)
+            msgs[i].buf = ctypes.cast(buf, ctypes.c_void_p)
+        rdwr = _I2CRdwr(ctypes.cast(msgs, ctypes.POINTER(_I2CMsg)), len(ops))
+        fcntl.ioctl(self.fd, self._I2C_RDWR, bytes(rdwr))
+        return [b.raw for b in keep]
+
+    def read(self, reg: int, size: int = 1) -> bytes:
+        return self._xfer([(True, struct.pack('>H', reg)), (False, bytes(size))])[1]
+
+    def write(self, reg: int, data: bytes) -> None:
+        self._xfer([(True, struct.pack('>H', reg) + bytes(data))])
+
+    def close(self) -> None:
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+def _find_imx415_i2c() -> _CsiI2C | None:
+    """Найти i2c-шину, на которой отвечает IMX415 (chip id 0xE0)."""
+    for bus in range(12):
+        path = f'/dev/i2c-{bus}'
+        if not Path(path).exists():
+            continue
+        try:
+            i2c = _CsiI2C(path)
+        except OSError:
+            continue
+        try:
+            if i2c.read(_IMX415_CHIP_ID_REG, 1)[0] in _IMX415_CHIP_IDS:
+                log.info('CSI: сенсор IMX415 найден на %s', path)
+                return i2c
+        except OSError:
+            pass
+        i2c.close()
+    return None
+
+
+class _CsiRawDevice:
+    """Минимальный V4L2-захват сырых кадров с узла rkcif (stream_cif)."""
+
+    def __init__(self, path: str, nbuf: int = 2) -> None:
+        self.path = path
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        fmt = bytearray(208)
+        struct.pack_into('I', fmt, 0, _V4L2_CAPTURE_MPLANE)
+        fcntl.ioctl(self.fd, _VIDIOC_G_FMT, fmt)
+        self.width, self.height = struct.unpack_from('II', fmt, 8)
+        self.fourcc = fmt[16:20].decode('ascii', 'replace').strip('\x00 ')
+        self.size, self.bpl = struct.unpack_from('II', fmt, 28)
+        # 12-bit Bayer упакован по 4 пикселя в 6 байт; хвост строки — выравнивание.
+        payload = self.bpl - 128
+        if payload <= 0 or payload % 6:
+            payload = self.bpl
+        self.payload = payload
+        self.res_width = payload * 2 // 3
+        self.res_height = self.size // self.bpl if self.bpl else self.height
+        req = _V4L2ReqBufs(count=nbuf, type=_V4L2_CAPTURE_MPLANE,
+                          memory=_V4L2_MEMORY_MMAP)
+        fcntl.ioctl(self.fd, _VIDIOC_REQBUFS, req)
+        self.maps: list[mmap.mmap] = []
+        for i in range(req.count):
+            buf, planes = self._mkbuf(i)
+            fcntl.ioctl(self.fd, _VIDIOC_QUERYBUF, buf)
+            self.maps.append(
+                mmap.mmap(self.fd, planes[0].length, mmap.MAP_SHARED,
+                          mmap.PROT_READ | mmap.PROT_WRITE,
+                          offset=planes[0].m & 0xFFFFFFFF)
+            )
+            self._qbuf(i)
+        fcntl.ioctl(self.fd, _VIDIOC_STREAMON,
+                    ctypes.c_int(_V4L2_CAPTURE_MPLANE))
+
+    def _mkbuf(self, index: int) -> tuple[_V4L2Buffer, ctypes.Array]:
+        buf = _V4L2Buffer(index=index, type=_V4L2_CAPTURE_MPLANE,
+                          memory=_V4L2_MEMORY_MMAP, length=1)
+        planes = (_V4L2Plane * 1)()
+        buf.m = ctypes.cast(planes, ctypes.c_void_p).value
+        return buf, planes
+
+    def _qbuf(self, index: int) -> None:
+        buf, _ = self._mkbuf(index)
+        fcntl.ioctl(self.fd, _VIDIOC_QBUF, buf)
+
+    def read(self, timeout: float = 1.0) -> bytes | None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([self.fd], [], [], 0.2)
+            if not ready:
+                continue
+            buf, planes = self._mkbuf(0)
+            try:
+                fcntl.ioctl(self.fd, _VIDIOC_DQBUF, buf)
+            except BlockingIOError:
+                continue
+            data = bytes(self.maps[buf.index][:planes[0].bytesused])
+            self._qbuf(buf.index)
+            return data
+        return None
+
+    def close(self) -> None:
+        try:
+            fcntl.ioctl(self.fd, _VIDIOC_STREAMOFF,
+                        ctypes.c_int(_V4L2_CAPTURE_MPLANE))
+        except OSError:
+            pass
+        for m in self.maps:
+            m.close()
+        try:
+            os.close(self.fd)
+        except OSError:
+            pass
+
+
+class CsiRawCamera(CameraSource):
+    """MIPI CSI камера (IMX415): сырой Bayer -> BGR со своим AE.
+
+    Узлы rkcif отдают немасштабируемый поток в нативном разрешении сенсора
+    (3840x2160), поэтому кадр уменьшается программно. Авто-экспозиция правит
+    регистры сенсора: сначала усиление, при его насыщении — длину кадра (VTS),
+    то есть выдержку.
+    """
+
+    def __init__(
+        self,
+        width: int = 0,
+        height: int = 0,
+        gain: int = -1,
+        vts: int = 0,
+    ) -> None:
+        self.width = width or 640
+        self.height = height or 480
+        self.fixed_gain = gain if gain >= 0 else None
+        self._vts_min = _CSI_VTS_MIN
+        self._vts_max = _CSI_VTS_MAX
+        self._vts = min(max(vts or 3000, self._vts_min), self._vts_max)
+        self._gain = 0
+        self._raw: _CsiRawDevice | None = None
+        self._i2c: _CsiI2C | None = None
+        self._bayer_code = 0
+        self._device = ''
+        self._frame: np.ndarray | None = None
+        self._lock = threading.Lock()
+        self._running = False
+        self._thread: threading.Thread | None = None
+        self._ae_count = 0
+        self._errors = 0
+        self._frame_id = 0
+        self._last_read_id = 0
+
+    # --- открытие/закрытие ---
+
+    def open(self) -> bool:
+        """Найти активный узел rkcif и запустить разбор сырого потока."""
+        for dev in sorted(Path('/dev').glob('video[0-9]*'),
+                          key=lambda p: int(p.name[5:] or 0)):
+            if 'stream_cif' not in _v4l2_name(str(dev)):
+                continue
+            try:
+                raw = _CsiRawDevice(str(dev))
+            except OSError as e:
+                log.debug('CSI %s: не открылся (%s)', dev, e)
+                continue
+            code = _CSI_BAYER_CODES.get(raw.fourcc)
+            if code is None or raw.res_width < 64:
+                log.info('CSI %s: формат %s не подходит', dev, raw.fourcc)
+                raw.close()
+                continue
+            self._raw = raw
+            self._bayer_code = code
+            self._device = str(dev)
+            log.info('CSI: %s %sx%s %s stride=%s -> %sx%s', dev, raw.res_width,
+                     raw.res_height, raw.fourcc, raw.bpl, self.width, self.height)
+            self._i2c = _find_imx415_i2c()
+            if self._i2c is not None:
+                # Драйвер imx415 объявляет MEDIA_BUS_FMT_SGBRG10_1X10 (GBRG),
+                # хотя rkcif отдаёт fourcc RG12 — доверяем сенсору.
+                self._bayer_code = cv2.COLOR_BayerGB2BGR
+                log.info('CSI: порядок Байера GBRG (по mbus-коду драйвера), '
+                         'регистры сенсора доступны')
+                if self.fixed_gain is not None:
+                    self._set_gain(self.fixed_gain)
+                else:
+                    self._set_vts(self._vts)
+            else:
+                log.warning('CSI: регистры сенсора недоступны — экспозиция по умолчанию')
+            self._running = True
+            self._thread = threading.Thread(target=self._loop, daemon=True)
+            self._thread.start()
+            return True
+        return False
+
+    def close(self) -> None:
+        """Остановить поток и закрыть устройства."""
+        self._running = False
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        if self._raw is not None:
+            self._raw.close()
+            self._raw = None
+        if self._i2c is not None:
+            self._i2c.close()
+            self._i2c = None
+        self._device = ''
+
+    # --- регистры сенсора ---
+
+    def _set_gain(self, gain: int) -> None:
+        gain = max(0, min(_CSI_GAIN_MAX, int(gain)))
+        if self._i2c is None:
+            return
+        try:
+            self._i2c.write(_IMX_REG_GAIN, gain.to_bytes(2, 'little'))
+            self._gain = gain
+        except OSError as e:
+            log.debug('CSI: запись усиления не удалась: %s', e)
+
+    def _set_vts(self, vts: int) -> None:
+        vts = max(self._vts_min, min(self._vts_max, int(vts)))
+        if self._i2c is None:
+            return
+        try:
+            self._i2c.write(_IMX_REG_VTS, vts.to_bytes(3, 'little'))
+            self._vts = vts
+        except OSError as e:
+            log.debug('CSI: запись VTS не удалась: %s', e)
+
+    # --- обработка кадра ---
+
+    def _decode(self, data: bytes) -> np.ndarray | None:
+        """12-bit packed Bayer -> uint16 (высота x ширина).
+
+        Строка кадра занимает bpl байт: полезные payload байт (4 пикселя на
+        6 байт) и нулевое выравнивание в хвосте.
+        """
+        raw = self._raw
+        if raw is None:
+            return None
+        stride = raw.bpl or raw.payload
+        need = stride * raw.res_height
+        if len(data) < need:
+            return None
+        buf = np.frombuffer(data, np.uint8, count=need).reshape(
+            raw.res_height, stride)[:, :raw.payload]
+        words = buf.view('<u2').reshape(raw.res_height, -1, 3)
+        img = np.empty((raw.res_height, raw.res_width), np.uint16)
+        img[:, 0::4] = words[..., 0] & 0x0FFF
+        img[:, 1::4] = (words[..., 0] >> 12) | ((words[..., 1] & 0x00FF) << 4)
+        img[:, 2::4] = (words[..., 1] >> 8) | ((words[..., 2] & 0x000F) << 8)
+        img[:, 3::4] = (words[..., 2] >> 4) & 0x0FFF
+        return img
+
+    def _maybe_ae(self, img: np.ndarray) -> None:
+        """Подстроить усиление/выдержку по средней яркости кадра."""
+        if self._i2c is None or self.fixed_gain is not None:
+            return
+        self._ae_count += 1
+        if self._ae_count % 3:
+            return
+        mean = float(img[::16, ::16].mean())
+        ratio = _CSI_AE_TARGET / max(mean, 1.0)
+        if 0.8 <= ratio <= 1.25:
+            return
+        # усиление линейно в дБ (0.3 дБ на шаг): шагов = 66.7 * log10(ratio)
+        step = 66.7 * math.log10(ratio)
+        if step > 0:
+            new_gain = min(_CSI_GAIN_MAX, int(round(self._gain + step)))
+            if new_gain > self._gain:
+                self._set_gain(new_gain)
+            elif self._vts < self._vts_max:
+                self._set_vts(min(self._vts_max, int(self._vts * min(ratio, 2.0))))
+        else:
+            new_gain = max(0, int(round(self._gain + step)))
+            if new_gain < self._gain:
+                self._set_gain(new_gain)
+            elif self._vts > self._vts_min:
+                self._set_vts(max(self._vts_min, int(self._vts * max(ratio, 0.5))))
+
+    def _to_bgr(self, img: np.ndarray) -> np.ndarray:
+        """Дебайер, баланс белого (серый мир) и приведение к рабочему размеру."""
+        a8 = (img >> 4).astype(np.uint8)
+        bgr = cv2.cvtColor(a8, self._bayer_code)
+        if bgr.shape[1] != self.width or bgr.shape[0] != self.height:
+            bgr = cv2.resize(bgr, (self.width, self.height),
+                             interpolation=cv2.INTER_AREA)
+        b, g, r = cv2.split(bgr)
+        mb, mg, mr = float(b.mean()), float(g.mean()), float(r.mean())
+        if mb > 1.0 and mg > 1.0 and mr > 1.0:
+            # Мягкий серый мир: коэффициенты ограничены, иначе в тёмной сцене
+            # усиление шума по каналам даёт цветную «крупу».
+            ab = min(2.0, max(0.5, mg / mb))
+            ar = min(2.0, max(0.5, mg / mr))
+            b = cv2.convertScaleAbs(b, alpha=ab)
+            r = cv2.convertScaleAbs(r, alpha=ar)
+            bgr = cv2.merge([b, g, r])
+        return bgr
+
+    def _loop(self) -> None:
+        while self._running:
+            raw = self._raw
+            if raw is None:
+                break
+            try:
+                data = raw.read(0.5)
+            except OSError as e:
+                self._errors += 1
+                if self._errors % 50 == 1:
+                    log.warning('CSI: ошибка захвата: %s', e)
+                time.sleep(0.05)
+                continue
+            if not data:
+                continue
+            img = self._decode(data)
+            if img is None:
+                continue
+            try:
+                self._maybe_ae(img)
+                frame = self._to_bgr(img)
+            except cv2.error as e:  # pragma: no cover - защита от битого кадра
+                log.warning('CSI: обработка кадра не удалась: %s', e)
+                continue
+            with self._lock:
+                self._frame = frame
+                self._frame_id += 1
+
+    # --- API источника ---
+
+    def read(self) -> np.ndarray | None:
+        """Последний обработанный кадр (BGR); ждёт НОВЫЙ кадр до 2 с.
+
+        Ожидание нового кадра задаёт темп цикла сервиса (камера отдаёт
+        ~7-12 fps) и не даёт CameraManager переоткрывать источник, пока
+        первый кадр ещё не готов.
+        """
+        deadline = time.monotonic() + 2.0
+        with self._lock:
+            last = self._last_read_id
+        while time.monotonic() < deadline:
+            with self._lock:
+                frame = self._frame
+                fid = self._frame_id
+            if frame is not None and fid != last:
+                self._last_read_id = fid
+                return frame
+            time.sleep(0.01)
+        return None
+
+    @property
+    def name(self) -> str:
+        if not self._device or not Path(self._device).exists():
+            return 'csi:disconnected'
+        return f'csi:{self._device}'
+
+
 class FileSource(CameraSource):
     """Источник изображения из видеофайла."""
 
@@ -558,6 +1060,8 @@ class CameraManager:
         file_path: str = '',
         resolution_mode: str = 'model',
         target_size: int = 0,
+        csi_gain: int = -1,
+        csi_vts: int = 0,
     ) -> None:
         self.cam_mode = cam_mode
         self.width = width
@@ -565,6 +1069,8 @@ class CameraManager:
         self.file_path = file_path
         self.resolution_mode = resolution_mode
         self.target_size = target_size
+        self.csi_gain = csi_gain
+        self.csi_vts = csi_vts
         self._source: CameraSource | None = None
         self._fallback_count = 0
         self._max_fallback = 2
@@ -593,6 +1099,18 @@ class CameraManager:
                 self.height,
                 resolution_mode=self.resolution_mode,
                 target_size=self.target_size,
+            )
+            if source.open():
+                self._source = source
+                self._skip_gige = False
+                return True
+
+        if self.cam_mode in ('auto', 'csi'):
+            source = CsiRawCamera(
+                self.width or 640,
+                self.height or 480,
+                gain=self.csi_gain,
+                vts=self.csi_vts,
             )
             if source.open():
                 self._source = source

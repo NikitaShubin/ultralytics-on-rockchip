@@ -1,0 +1,37 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * CAM2 (i2c-3, /i2c@feab0000): переописываем штатный узел ov13850-2@10 под IMX415.
+ * Штатный оверлей opi5pro-cam2 включает узел и его graph-связи (csi2-dcphy0 →
+ * rkcif_mipi_lvds, media0), поэтому здесь меняем только сенсор: compatible/reg/GPIO.
+ * Штатный ov13855-2@36 глушим — он делит с сенсором reset/pwdn и мешает пробе.
+ *
+ * GPIO из базового DTB: reset = GPIO3_A7, pwdn = GPIO3_C5 (у IMX415 драйвера
+ * второй GPIO называется power-gpios и активен высоким уровнем).
+ */
+/ {
+	compatible = "rockchip,rk3588";
+
+	fragment@0 {
+		target-path = "/i2c@feab0000";
+
+		__overlay__ {
+
+			ov13855-2@36 {
+				status = "disabled";
+			};
+		};
+	};
+
+	fragment@1 {
+		target-path = "/i2c@feab0000/ov13850-2@10";
+
+		__overlay__ {
+			compatible = "sony,imx415";
+			reg = <0x1a>;
+			reset-gpios = <&gpio3 0x07 0x01>;
+			power-gpios = <&gpio3 0x15 0x00>;
+		};
+	};
+};

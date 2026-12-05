@@ -64,6 +64,8 @@ class VideoLoop:
             file_path=self.config.cam_source,
             resolution_mode=self.config.cam_resolution,
             target_size=self.pipeline.input_size,
+            csi_gain=self.config.cam_csi_gain,
+            csi_vts=self.config.cam_csi_vts,
         )
         # Трекер создаётся только при TRACKER != off: дефолт-деплой не меняется.
         self._tracker = None

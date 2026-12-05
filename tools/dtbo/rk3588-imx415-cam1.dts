@@ -1,0 +1,34 @@
+/dts-v1/;
+/plugin/;
+
+/*
+ * CAM1 (i2c-7, /i2c@fec90000): переописываем штатный узел ov13850-1@10 под IMX415.
+ * Штатный оверлей opi5pro-cam1 включает узел и его graph-связи (csi2-dphy0 →
+ * rkcif_mipi_lvds2), поэтому здесь меняем только сенсор: compatible/reg/GPIO.
+ * Штатный ov13855-1@36 глушим — он делит с сенсором reset/pwdn и мешает пробе.
+ */
+/ {
+	compatible = "rockchip,rk3588";
+
+	fragment@0 {
+		target-path = "/i2c@fec90000";
+
+		__overlay__ {
+
+			ov13855-1@36 {
+				status = "disabled";
+			};
+		};
+	};
+
+	fragment@1 {
+		target-path = "/i2c@fec90000/ov13850-1@10";
+
+		__overlay__ {
+			compatible = "sony,imx415";
+			reg = <0x1a>;
+			reset-gpios = <&gpio3 0x14 0x01>;
+			power-gpios = <&gpio3 0x16 0x00>;
+		};
+	};
+};
