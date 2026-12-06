@@ -74,6 +74,12 @@ class Config:
         # кадра (0..255). 56 ≈ 18% серого для обычной сцены; для сцены из
         # белых стен нужно больше (иначе белое уходит в серое).
         self.cam_csi_ae_target: float = float(os.environ.get('CAM_CSI_AE_TARGET', '56'))
+        # CAM_CSI_AE_CLIP: допустимая доля пересвеченных пикселей в % (0 = не
+        # ограничивать). При превышении AE укорачивает экспозицию.
+        self.cam_csi_ae_clip: float = float(os.environ.get('CAM_CSI_AE_CLIP', '0'))
+        # CAM_CSI_DEV: узел rkcif при двух камерах (например /dev/video11 для
+        # CAM1); пусто = первый найденный stream_cif.
+        self.cam_csi_dev: str = os.environ.get('CAM_CSI_DEV', '')
         # Трекинг (по умолчанию выключен — деплой работает без него):
         # TRACKER=on|off; TRACKER_CMC — компенсация движения камеры sof|off;
         # TRACKER_REID — нейро-ReID (osnet, RKNN/ONNX), Фаза 2: off now.

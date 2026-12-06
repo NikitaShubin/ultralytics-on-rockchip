@@ -474,6 +474,8 @@ _IMX_REG_GAIN = 0x3090  # 16-bit LE: аналоговое усиление, 0.3 
 # VTS-8), при выдержке меньше ~16 строк сенсор перестаёт отдавать кадр.
 _CSI_EXP_GAP = 8
 _CSI_EXP_MIN = 16
+# Уровень, с которого пиксель считается пересвеченным (без деталей).
+_CSI_CLIP_LEVEL = 250
 _CSI_GAIN_MAX = 240     # 0xF0: ~72 дБ
 _CSI_VTS_MIN = 2250
 _CSI_VTS_MAX = 9000
@@ -623,6 +625,47 @@ def _find_imx415_i2c() -> _CsiI2C | None:
         except OSError:
             pass
         i2c.close()
+    return None
+
+
+def _imx415_i2c_for_node(dev: str) -> _CsiI2C | None:
+    """i2c-шина сенсора ИМЕННО этого узла rkcif (по media-графу).
+
+    При двух камерах поиск «первой отвечающей шины» может привязать AE к
+    чужому сенсору: имя сущности media (`m01_b_imx415 3-001a`) содержит номер
+    шины, поэтому берём её из графа выбранного узла.
+    """
+    try:
+        st = os.stat(dev)
+    except OSError:
+        return None
+    major, minor = os.major(st.st_rdev), os.minor(st.st_rdev)
+    for media in sorted(Path('/dev').glob('media[0-9]*')):
+        ents = _media_entities(str(media))
+        if not any(e['major'] == major and e['minor'] == minor for e in ents):
+            continue
+        for e in ents:
+            name = e['name']
+            if 'imx415' not in name or ' ' not in name:
+                continue
+            try:
+                bus = int(name.split()[1].split('-')[0])
+            except (IndexError, ValueError):
+                continue
+            path = f'/dev/i2c-{bus}'
+            try:
+                i2c = _CsiI2C(path)
+            except OSError:
+                return None
+            try:
+                if i2c.read(_IMX415_CHIP_ID_REG, 1)[0] in _IMX415_CHIP_IDS:
+                    log.info('CSI: сенсор IMX415 на %s (из media-графа %s)',
+                             path, media)
+                    return i2c
+            except OSError:
+                pass
+            i2c.close()
+            return None
     return None
 
 
@@ -821,16 +864,25 @@ class CsiRawCamera(CameraSource):
         vts: int = 0,
         size: str = '4k',
         ae_target: float = 0.0,
+        ae_clip: float = 0.0,
+        dev: str = '',
     ) -> None:
         self.width = width or 640
         self.height = height or 480
         self.fixed_gain = gain if gain >= 0 else None
+        # Явный узел rkcif (CAM_CSI_DEV): нужно, когда в системе две камеры —
+        # автопоиск всегда берёт первый stream_cif.
+        self.dev = dev
         # Режим сенсора: '4k' (3840x2160, 15 fps) или '720p' (1284x720, до 90 fps).
         self.size = size if size in _CSI_MODES else '4k'
         self._vts_req = vts
         # Цель AE по средней яркости 8-битного кадра (0 = дефолт): сцена из
         # белых стен требует большего значения, чем «18% серого».
         self._ae_target = ae_target if ae_target > 0 else _CSI_AE_TARGET
+        # Допустимая доля пересвеченных пикселей (%, 0 = без ограничения):
+        # при превышении AE укорачивает экспозицию, даже если средняя яркость
+        # ещё не достигла цели. Так белое не «выжигается» пятнами.
+        self._ae_clip = max(0.0, min(100.0, ae_clip))
         self._vts_min = _CSI_MODES[self.size][2]
         self._vts_max = _CSI_VTS_MAX
         self._vts = self._vts_min
@@ -855,8 +907,13 @@ class CsiRawCamera(CameraSource):
 
     def open(self) -> bool:
         """Найти активный узел rkcif и запустить разбор сырого потока."""
-        for dev in sorted(Path('/dev').glob('video[0-9]*'),
-                          key=lambda p: int(p.name[5:] or 0)):
+        nodes = sorted(Path('/dev').glob('video[0-9]*'),
+                       key=lambda p: int(p.name[5:] or 0))
+        if self.dev:
+            nodes = [Path(self.dev)] if Path(self.dev).exists() else []
+            if not nodes:
+                log.warning('CSI: узел %s не найден', self.dev)
+        for dev in nodes:
             if 'stream_cif' not in _v4l2_name(str(dev)):
                 continue
             # Режим сенсора выставляется до открытия буферов узла: 720p даёт
@@ -897,7 +954,8 @@ class CsiRawCamera(CameraSource):
                                 self._vts_min), self._vts_max)
             log.info('CSI: %s %sx%s %s stride=%s -> %sx%s', dev, raw.res_width,
                      raw.res_height, raw.fourcc, raw.bpl, self.width, self.height)
-            self._i2c = _find_imx415_i2c()
+            self._i2c = (_imx415_i2c_for_node(str(dev))
+                         or _find_imx415_i2c())
             if self._i2c is not None:
                 # Драйвер imx415 объявляет MEDIA_BUS_FMT_SGBRG10_1X10 (GBRG),
                 # хотя rkcif отдаёт fourcc RG12 — доверяем сенсору.
@@ -1022,8 +1080,24 @@ class CsiRawCamera(CameraSource):
         steps = int(round(66.7 * math.log10(ratio)))
         return steps or (1 if ratio > 1 else -1)
 
+    def _ae_level(self, img: np.ndarray) -> tuple[float, float]:
+        """Средняя яркость и доля пересвеченных пикселей видимого кадра.
+
+        Считается по BGR-кадру (после дебайера и баланса белого), а не по
+        сырому Байеру: важно то, что видит пользователь. Выборка 1/16 кадра
+        (640x480 -> 160x120 = 19k точек) — доли миллисекунды.
+        """
+        sample = img[::4, ::4]
+        return float(sample.mean()), float((sample >= _CSI_CLIP_LEVEL).mean())
+
     def _maybe_ae(self, img: np.ndarray) -> None:
-        """Подстроить усиление/выдержку/длину кадра по средней яркости кадра."""
+        """Подстроить экспозицию: выдержку/усиление/длину кадра.
+
+        Цель — `_ae_target` по средней яркости кадра. Если задан `_ae_clip`
+        (бюджет пересвеченных пикселей, %), то ярче бюджета AE не светлеет, а
+        при его превышении укорачивает экспозицию: детали в светах важнее
+        общего уровня. Бюджет 0 — ограничение выключено.
+        """
         if self._i2c is None or self.fixed_gain is not None:
             return
         self._ae_count += 1
@@ -1034,7 +1108,7 @@ class CsiRawCamera(CameraSource):
             return
         if self._ae_count % 3:
             return
-        mean = float(img[::16, ::16].mean())
+        mean, clip = self._ae_level(img)
         if not self._exposure:
             # Выдержка ещё не известна (чтение SHR0 не удалось) — считаем её
             # максимальной, иначе первый же шаг «вниз» уронил бы её до минимума.
@@ -1042,14 +1116,26 @@ class CsiRawCamera(CameraSource):
             if not self._exposure:
                 self._exposure = self._vts - _CSI_EXP_GAP
         ratio = self._ae_target / max(mean, 1.0)
-        # Мёртвая зона узкая: широкий допуск (было 0.85..1.18) делает итоговую
-        # яркость недетерминированной — AE застывает в любой точке ±18%.
-        if 0.97 <= ratio <= 1.03:
+        clip_max = self._ae_clip / 100.0
+        if clip_max > 0 and clip > clip_max:
+            # Пересвет выше бюджета: укорачиваем экспозицию пропорционально
+            # перебору (но не более 15% за тик), даже если среднее ниже цели.
+            ratio = max(0.85, min(0.95, clip_max / max(clip, 1e-6)))
+        elif 0.97 <= ratio <= 1.03:
+            # Мёртвая зона ±3%: с широким допуском (±18%) AE застывал в
+            # случайной точке и итоговая яркость была недетерминированной.
+            return
+        elif ratio > 1 and clip_max > 0 and clip >= clip_max * 0.8:
+            # Светлее хочется, но бюджет пересвета почти исчерпан — стоим.
             return
         # Демпфер: коррекция неполная (степень 0.7), поэтому подход к цели
         # монотонный — перелёта и пилы нет даже при задержке регистра.
         # Шаг ограничен 1.5x, чтобы режим не скакал между крайностями.
         step = min(1.5, max(1 / 1.5, ratio ** 0.7))
+        if ratio > 1 and clip_max > 0 and clip > clip_max * 0.5:
+            # У самой границы пересвета — только мелкие шаги (<=12%), иначе
+            # один скачок 1.5x перелетает бюджет и AE начинает раскачиваться.
+            step = min(step, 1.12)
         exp_max = self._vts - _CSI_EXP_GAP
         if ratio > 1:
             # Темно: сначала выдержка до предела кадра (это бесплатно по fps —
@@ -1129,8 +1215,8 @@ class CsiRawCamera(CameraSource):
             if img is None:
                 continue
             try:
-                self._maybe_ae(img)
                 frame = self._to_bgr(img)
+                self._maybe_ae(frame)
             except cv2.error as e:  # pragma: no cover - защита от битого кадра
                 log.warning('CSI: обработка кадра не удалась: %s', e)
                 continue
@@ -1312,6 +1398,8 @@ class CameraManager:
         csi_vts: int = 0,
         csi_size: str = '4k',
         csi_ae_target: float = 0.0,
+        csi_ae_clip: float = 0.0,
+        csi_dev: str = '',
     ) -> None:
         self.cam_mode = cam_mode
         self.width = width
@@ -1323,6 +1411,8 @@ class CameraManager:
         self.csi_vts = csi_vts
         self.csi_size = csi_size
         self.csi_ae_target = csi_ae_target
+        self.csi_ae_clip = csi_ae_clip
+        self.csi_dev = csi_dev
         self._source: CameraSource | None = None
         self._fallback_count = 0
         self._max_fallback = 2
@@ -1365,6 +1455,8 @@ class CameraManager:
                 vts=self.csi_vts,
                 size=self.csi_size,
                 ae_target=self.csi_ae_target,
+                ae_clip=self.csi_ae_clip,
+                dev=self.csi_dev,
             )
             if source.open():
                 self._source = source
