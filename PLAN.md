@@ -136,7 +136,7 @@ RKNN-деплой (int8) работает и используется (веб-в
 байт-в-байт.** Числа удалены; ключевые технические решения:
 - **Полный eval yolo26n-det fp16 (2026-08-10)**: 5000 кадров val2017, 2535с (42 мин, parallel NMS
   конвейер — см. 3.5), map50=0.568, map50_95=0.408, ar100=0.599, errors=0. Полный бенчмарк
-  (onnx/fp16/int8/int8-calib) — см. Next Move в AGENTS.md.
+  (onnx/fp16/int8/int8-calib) — см. `benchmark/results/results.json`.
 - **one2one-проблема РЕШЕНА**: `m.end2end=False` перед export в convert.py — иначе fuse()
   удаляет cv2/cv3 и оставляет только one2one-головы → RK-opt давал другие логиты.
 - **sem**: eval.py semantic ветка реализована (compute_inmemory_sem_map, letterbox_semantic_gt
@@ -144,7 +144,9 @@ RKNN-деплой (int8) работает и используется (веб-в
   есть в 8.4.105). **Фикс rko (2026-08-07)**: `_rknn_semantic_segment` (rknn_patch.py:96)
   РАНЬШЕ заменял bilinear→nearest → rko != std. Переведён на bilinear align_corners=False
   (как std) + переэкспорт RK-opt ONNX → rko == std байт-в-байт.
-  RKNN-поддержка bilinear Upsample на NPU — проверить при RKNN-деплое (иначе упадёт на CPU).
+  RKNN-деплой sem подтверждён: int8 и int8-calib собрались, eval на NPU прошёл без ошибок
+  (метрики в `benchmark/results/results.json`). Отдельно не разбирали, уходит ли
+  bilinear Upsample на CPU-фолбэк — на результат это не влияет.
 - **БАГ порога raw mask** в eval.py: был `gt.max() > 50`, а cityscapes8 маски — raw labelIds
   7..33 (max 33) → label_mapping не применялся. Фикс: порог `> 18` (trainId всегда 0..18).
 - **БАГ ООМ в eval.py (исправлен 2026-08-08)**: semantic-ветка копила все pred/gt-карты
@@ -200,10 +202,10 @@ RKNN-деплой (int8) работает и используется (веб-в
 - **БАГ pycoco в eval.py**: `detections_to_coco` занижает map50 в ~4 раза (0.145 vs inmem 0.64)
   на coco128; на полном val2017 расхождение меньше (0.532 vs 0.523). inmem-метрика валидна.
 
-Открытая аномалия: наш RK-opt fp32 (0.523) на ~3.5% ниже std (0.542) на полном val2017
-(на coco128: 0.64 vs 0.6744, -5%), хотя ранее доказывалась байт-в-байт эквивалентность
-ref/std/rko для yolo11n detect. Возможная причина — RK-opt ONNX после force-перегенерации
-или разные конфиги eval. Требует проверки (interleaved std vs rko).
+Открытая аномалия (СНЯТА 2026-12-06): наш RK-opt fp32 (0.523) был на ~3.5% ниже std (0.542)
+на полном val2017, хотя ранее доказывалась байт-в-байт эквивалентность ref/std/rko для
+yolo11n detect. Причина — старый RK-opt ONNX/конфиг eval; interleaved-прогоны дали
+ref==std==rko, см. раздел 8.
 
 ### Этап G. Sweep nano-моделей от версии 3 (ЗАВЕРШЕН)
 Причина: пользователь хотел проверить эквивалентность всех непроверенных nano-моделей,
@@ -318,8 +320,9 @@ mask 0.01; class_id строго), инкрементальные per-image tp-�
 - **ModelBackend rknn fallback на x86**: rknnlite нет → rknn-toolkit2; `load_rknn`+`init_runtime` падает без
   target → пересборка ONNX (`load_onnx`+`build`+`init_runtime`, симулятор). Это fallback-путь для x86-хоста;
   на реальном устройстве (convert-контейнер на RK3588) работает rknnlite + реальный NPU.
-- ВНИМАНИЕ: `cache/yolo11n/yolo11n.onnx` перезаписан std-версией (1 выход) — RK-opt постпроцесс не работает.
-  Восстановление: `ensure_rko_cache('yolo11n', force=True)`.
+- `cache/yolo11n/yolo11n.onnx` когда-то был перезаписан std-версией (1 выход) — уже
+  восстановлен: на 2026-12-06 в файле 9 выходов RK-opt per-stride (проверено onnx).
+  Если повторится — `ensure_rko_cache('yolo11n', force=True)`.
 
 ## 5. Тяжёлые факты (не потерять)
 
