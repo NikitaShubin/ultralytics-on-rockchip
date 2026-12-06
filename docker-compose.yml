@@ -28,6 +28,8 @@ services:
       - ./detector_frame.py:/app/detector_frame.py
       - ./config.py:/app/config.py
       - ./camera_source.py:/app/camera_source.py
+      - ./camera_control.py:/app/camera_control.py
+      - ./env_file.py:/app/env_file.py
       - ./video_loop.py:/app/video_loop.py
       - ./tracker.py:/app/tracker.py
       - ./reid.py:/app/reid.py
@@ -40,6 +42,10 @@ services:
       - ./datasets:/app/datasets:ro
       # Временная замена камеры: каталог с видеофайлами (см. CAM_MODE/CAM_SOURCE)
       - ./video:/app/video:ro
+      # Корень репозитория — только ради записи .env из веб-интерфейса
+      # (выбор камеры: CAM_MODE/CAM_CSI_DEV/CAM_USB_DEV/CAM_GIGE_DEV).
+      # Остальные файлы проекта смонтированы точечно выше.
+      - ./:/host:rw
     environment:
       - BACKEND=${BACKEND:-npu}
       - MODEL=${MODEL:-}
@@ -70,6 +76,13 @@ services:
       - CAM_CSI_AE_CLIP=${CAM_CSI_AE_CLIP:-0}
       # Узел rkcif при двух камерах (напр. /dev/video11 — CAM1); пусто = первый.
       - CAM_CSI_DEV=${CAM_CSI_DEV:-}
+      # Конкретная USB/V4L2 камера (узел /dev/videoN или стабильный
+      # /dev/v4l/by-id/...) и GigE-камера (Ethernet: серийник/IP/имя).
+      # Заполняются веб-интерфейсом (выпадающий список камер).
+      - CAM_USB_DEV=${CAM_USB_DEV:-}
+      - CAM_GIGE_DEV=${CAM_GIGE_DEV:-}
+      # .env, который правит веб-интерфейс при смене камеры (см. ./:/host).
+      - PERCEPT_ENV_FILE=/host/.env
       - TEST_MODE=${TEST_MODE:-1}
       - JPEG_QUALITY=${JPEG_QUALITY:-85}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}

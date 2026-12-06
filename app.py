@@ -11,6 +11,7 @@ import cv2
 import numpy as np
 from flask import Flask, Response, request
 
+import camera_control
 from camera_source import _make_no_cam_placeholder
 from detector_frame import objects_to_api
 
@@ -32,6 +33,10 @@ def _read_template(name: str) -> str:
 
 
 TEST_DIR = HERE / 'test'
+
+# Время старта процесса: UI по его смене понимает, что перезапуск (выбор
+# камеры через os.execv) завершился, и перезагружает страницу.
+PROCESS_START = time.time()
 
 IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.bmp', '.tiff', '.webp'}
 
@@ -212,7 +217,39 @@ def create_app(
             'model': pipeline.model_name,
             'quantize': pipeline.quantize or 'fp16',
             'stale': stale,
+            'started_at': PROCESS_START,
+            'source': loop.source_name if loop is not None else '',
         }
+
+    @app.route('/cameras')
+    def cameras() -> dict:
+        """Все обнаруженные камеры + текущий выбор (для выпадающего списка)."""
+        return camera_control.list_cameras(
+            config,
+            active_source=loop.source_name if loop is not None else '',
+        )
+
+    @app.route('/camera', methods=['POST'])
+    def set_camera() -> dict | tuple[dict, int]:
+        """Сохранить выбор камеры в .env и перезапустить процесс."""
+        payload = request.get_json(silent=True) or request.form
+        choice = str(payload.get('id') or payload.get('camera') or '').strip()
+        parsed = camera_control.parse_choice(choice)
+        if parsed is None:
+            return {'ok': False, 'error': 'неизвестный источник'}, 400
+        if not camera_control.validate_choice(*parsed):
+            return {'ok': False, 'error': f'источник недоступен: {choice}'}, 400
+        try:
+            updates = camera_control.apply_choice(*parsed)
+        except OSError as exc:
+            log.exception('не удалось сохранить выбор камеры')
+            return {
+                'ok': False,
+                'error': f'не удалось записать {camera_control.env_file_path()}: {exc}',
+            }, 500
+        log.info('выбор камеры: %s (записано в .env: %s)', choice, updates)
+        camera_control.schedule_restart()
+        return {'ok': True, 'restart': True, 'env': updates}
 
     @app.route('/reload')
     def reload_pipeline() -> tuple[str, int]:

@@ -103,11 +103,15 @@ class USBCamera(CameraSource):
         height: int = 0,
         resolution_mode: str = 'model',
         target_size: int = 0,
+        dev: str = '',
     ) -> None:
         self.width = width
         self.height = height
         self.resolution_mode = resolution_mode
         self.target_size = target_size
+        # Явно выбранная камера (CAM_USB_DEV): /dev/videoN или стабильный
+        # путь /dev/v4l/by-id/...; пусто = первая найденная.
+        self.dev = dev
         self._format: tuple[int, int] | None = None
         self._fourcc: str = ''
         self._desired: tuple[int, int] | None = None
@@ -127,12 +131,36 @@ class USBCamera(CameraSource):
 
     def open(self) -> bool:
         """Поиск и открытие доступной USB камеры."""
+        if self.dev:
+            real = os.path.realpath(self.dev)
+            name = _v4l2_name(self.dev)
+            if not Path(real).exists():
+                log.warning('USB: узел %s не найден', self.dev)
+                return False
+            # Узлы rkcif/rkisp — это MIPI CSI (сырой Bayer), не USB-камера:
+            # их обрабатывает CsiRawCamera, иначе в кадр попадёт «сырьё».
+            if name.startswith(('stream_cif', 'rkcif', 'rkisp')):
+                log.warning('USB: %s — узел MIPI CSI, выберите его как CSI', self.dev)
+                return False
+            if _video_index(self.dev) != 0:
+                log.warning('USB: %s — metadata-узел UVC, кадров не отдаёт', self.dev)
+                return False
+            if self._try_device(self.dev):
+                self._device = self.dev
+                self._start_thread()
+                log.info('подключено к %s (фоновый захват) формат=%sx%s',
+                         self.dev, self._format[0] if self._format else '?',
+                         self._format[1] if self._format else '?')
+                return True
+            return False
         for dev in sorted(Path('/dev').glob('video[0-9]*')):
             dev_str = str(dev)
             name = _v4l2_name(dev_str)
             # Узлы rkcif/rkisp — это MIPI CSI (сырой Bayer), не USB-камера:
             # их обрабатывает CsiRawCamera, иначе в кадр попадёт «сырьё».
             if name.startswith(('stream_cif', 'rkcif', 'rkisp')):
+                continue
+            if _video_index(dev_str) != 0:
                 continue
             if self._try_device(dev_str):
                 self._device = dev_str
@@ -563,11 +591,26 @@ class _I2CRdwr(ctypes.Structure):
 
 
 def _v4l2_name(dev: str) -> str:
-    """Имя узла V4L2 из sysfs (пустое, если недоступно)."""
+    """Имя узла V4L2 из sysfs (пустое, если недоступно).
+
+    Путь может быть симлинком `/dev/v4l/by-id/...`: в sysfs смотрим реальное
+    имя `videoN`, иначе имя файла-симлинка там не найдётся.
+    """
     try:
-        return (Path('/sys/class/video4linux') / Path(dev).name / 'name').read_text().strip()
+        real = os.path.realpath(dev)
+        return (Path('/sys/class/video4linux') / Path(real).name / 'name').read_text().strip()
     except OSError:
         return ''
+
+
+def _video_index(dev: str) -> int:
+    """Индекс узла V4L2: 1 — metadata-узел UVC (кадров не отдаёт)."""
+    try:
+        real = os.path.realpath(dev)
+        return int((Path('/sys/class/video4linux') / Path(real).name
+                    / 'index').read_text().strip())
+    except (OSError, ValueError):
+        return 0
 
 
 class _CsiI2C:
@@ -1295,11 +1338,27 @@ class FileSource(CameraSource):
 class GigECamera(CameraSource):
     """Basler GigE Vision камера через pypylon."""
 
-    def __init__(self, ip: str = '') -> None:
-        self.ip = ip
+    def __init__(self, dev: str = '') -> None:
+        # Явный выбор (CAM_GIGE_DEV): серийный номер, IP, friendly name или
+        # модель; пусто = первая найденная камера.
+        self.dev = dev
         self._camera = None
         self._converter = None
         self._device = ''
+
+    def _matches(self, info: object) -> bool:
+        """Совпадает ли устройство с выбранным значением CAM_GIGE_DEV."""
+        if not self.dev:
+            return False
+        for getter in ('GetSerialNumber', 'GetIpAddress', 'GetFriendlyName',
+                       'GetModelName', 'GetUserDefinedName'):
+            try:
+                value = str(getattr(info, getter)())
+            except Exception:  # noqa: BLE001 — часть полей может отсутствовать
+                continue
+            if value and value == self.dev:
+                return True
+        return False
 
     def _set_auto(self, feature: str, value: str) -> None:
         """Безопасная установка параметра pylon, если камера поддерживает."""
@@ -1329,7 +1388,13 @@ class GigECamera(CameraSource):
             if not devices:
                 log.warning('GigE устройства не найдены')
                 return False
-            info = devices[0]
+            if self.dev:
+                info = next((d for d in devices if self._matches(d)), None)
+                if info is None:
+                    log.warning('GigE: устройство %s не найдено', self.dev)
+                    return False
+            else:
+                info = devices[0]
             self._device = f'{info.GetFriendlyName()} ({info.GetIpAddress()})'
             log.info('найдена GigE камера: %s', self._device)
             dev = tl.CreateDevice(info)
@@ -1400,6 +1465,8 @@ class CameraManager:
         csi_ae_target: float = 0.0,
         csi_ae_clip: float = 0.0,
         csi_dev: str = '',
+        usb_dev: str = '',
+        gige_dev: str = '',
     ) -> None:
         self.cam_mode = cam_mode
         self.width = width
@@ -1413,6 +1480,8 @@ class CameraManager:
         self.csi_ae_target = csi_ae_target
         self.csi_ae_clip = csi_ae_clip
         self.csi_dev = csi_dev
+        self.usb_dev = usb_dev
+        self.gige_dev = gige_dev
         self._source: CameraSource | None = None
         self._fallback_count = 0
         self._max_fallback = 2
@@ -1426,7 +1495,9 @@ class CameraManager:
                 return True
 
         if self.cam_mode in ('auto', 'ip') and not self._skip_gige:
-            source = GigECamera()
+            # Явный выбор GigE-камеры действует только в режиме ip: в auto
+            # источник ищется по приоритету (GigE → USB → CSI).
+            source = GigECamera(self.gige_dev if self.cam_mode == 'ip' else '')
             if source.open():
                 self._source = source
                 self._skip_gige = False
@@ -1441,6 +1512,7 @@ class CameraManager:
                 self.height,
                 resolution_mode=self.resolution_mode,
                 target_size=self.target_size,
+                dev=self.usb_dev if self.cam_mode == 'usb' else '',
             )
             if source.open():
                 self._source = source

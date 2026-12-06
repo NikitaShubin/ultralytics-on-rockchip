@@ -14,11 +14,30 @@ canvas { display: block; }
   font: 13px/1.4 monospace; pointer-events: none;
   text-shadow: 0 0 4px #000;
 }
+#cam-panel {
+  position: fixed; top: 8px; right: 8px; z-index: 10;
+  display: flex; align-items: center; gap: 6px;
+  padding: 4px 6px; border: 1px solid #0f0; border-radius: 4px;
+  background: rgba(0, 0, 0, .62); color: #0f0;
+  font: 12px/1.4 monospace;
+  box-shadow: 0 0 6px rgba(0, 255, 0, .25);
+}
+#cam-panel select {
+  max-width: 62vw; padding: 2px 4px;
+  background: #111; color: #0f0; border: 1px solid #0f0;
+  border-radius: 3px; font: inherit;
+}
+#cam-panel select:disabled { opacity: .6; }
+#cam-status { color: #ff0; white-space: nowrap; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="info"></div>
+<div id="cam-panel" title="Источник изображения">
+  <select id="cam-select" aria-label="Камера"></select>
+  <span id="cam-status"></span>
+</div>
 <script>
 const COCO_SKELETON = [
   [0, 1], [0, 2], [1, 3], [2, 4],
@@ -71,6 +90,106 @@ let lastFrameId = -1;
 // подписи выглядели одинаково при любом разрешении камеры.
 let viewScale = 1;
 
+// --- Выбор камеры (список из /cameras, запись .env + перезапуск) ---
+const camSelect = document.getElementById('cam-select');
+const camStatus = document.getElementById('cam-status');
+let camCurrent = '';
+let bootStartedAt = null;
+let camRestarting = false;
+
+const CAM_GROUPS = {
+  auto: 'Источник',
+  csi: 'MIPI CSI',
+  usb: 'USB',
+  v4l2: 'V4L2',
+  gige: 'Ethernet (GigE)',
+  file: 'Файл',
+};
+
+function renderCameras(cameras, current) {
+  camSelect.innerHTML = '';
+  const byKind = new Map();
+  for (const cam of cameras) {
+    if (!byKind.has(cam.kind)) byKind.set(cam.kind, []);
+    byKind.get(cam.kind).push(cam);
+  }
+  for (const kind of ['auto', 'csi', 'usb', 'v4l2', 'gige', 'file']) {
+    const items = byKind.get(kind);
+    if (!items || !items.length) continue;
+    const group = document.createElement('optgroup');
+    group.label = CAM_GROUPS[kind] || kind;
+    for (const cam of items) {
+      const opt = document.createElement('option');
+      opt.value = cam.id;
+      opt.textContent = cam.label + (cam.available === false ? ' (недоступна)' : '');
+      opt.disabled = cam.available === false;
+      if (cam.id === current) opt.selected = true;
+      group.appendChild(opt);
+    }
+    camSelect.appendChild(group);
+  }
+  if (current && !cameras.some(c => c.id === current)) {
+    const opt = document.createElement('option');
+    opt.value = current;
+    opt.textContent = current;
+    opt.selected = true;
+    camSelect.appendChild(opt);
+  }
+}
+
+async function loadCameras() {
+  try {
+    const resp = await fetch('/cameras?_=' + Date.now());
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    const data = await resp.json();
+    camCurrent = data.current || '';
+    renderCameras(data.cameras || [], camCurrent);
+    if (!data.writable) camStatus.textContent = '.env недоступен';
+    else if (!camRestarting) camStatus.textContent = '';
+  } catch (e) {
+    camStatus.textContent = 'нет связи';
+  }
+}
+
+camSelect.addEventListener('change', async () => {
+  const id = camSelect.value;
+  if (id === camCurrent) return;
+  camSelect.disabled = true;
+  camStatus.textContent = 'перезапуск…';
+  camRestarting = true;
+  try {
+    const resp = await fetch('/camera', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || ('HTTP ' + resp.status));
+    }
+    camCurrent = id;
+    camStatus.textContent = 'перезапуск…';
+    // Страховка: если процесс не поднялся, вернуть управление через 30 с.
+    setTimeout(() => {
+      if (!camRestarting) return;
+      camRestarting = false;
+      camSelect.disabled = false;
+      camStatus.textContent = 'нет ответа — обновите страницу';
+    }, 30000);
+  } catch (e) {
+    camStatus.textContent = 'ошибка: ' + e.message;
+    camSelect.disabled = false;
+    camRestarting = false;
+    loadCameras();
+  }
+});
+
+// Периодически обновлять список (камеру могли подключить/выдернуть),
+// не мешая открытому списку.
+setInterval(() => {
+  if (!camRestarting && document.activeElement !== camSelect) loadCameras();
+}, 10000);
+
 function fitCanvas() {
   // Вписать кадр в окно с сохранением пропорций (object-fit у canvas не работает)
   const ratio = canvas.height / canvas.width;
@@ -92,9 +211,22 @@ async function poll() {
       fetch('/frame?_=' + Date.now()),
       fetch('/objects?_=' + Date.now()),
     ]);
+    const objData = await objResp.json();
+    // Процесс перезапускался (выбор камеры через os.execv): frame_id нового
+    // процесса начинается с 1, поэтому старый lastFrameId сбрасываем, а
+    // страницу перезагружаем — так сбрасываются canvas и очередь кадров.
+    if (objData.started_at !== undefined) {
+      if (bootStartedAt === null) {
+        bootStartedAt = objData.started_at;
+      } else if (objData.started_at !== bootStartedAt) {
+        bootStartedAt = objData.started_at;
+        lastFrameId = -1;
+        if (camRestarting) { location.reload(); return; }
+      }
+    }
     const frameId = parseInt(frameResp.headers.get('X-Frame-Id') || '-1', 10);
     if (frameId <= lastFrameId && frameId >= 0) { setTimeout(poll, 50); return; }
-    const [frameBlob, objData] = await Promise.all([frameResp.blob(), objResp.json()]);
+    const frameBlob = await frameResp.blob();
     serverFps = objData.fps || 0;
     lastFrameId = objData.frame_id || frameId;
     const url = URL.createObjectURL(frameBlob);
@@ -118,7 +250,9 @@ async function poll() {
       ? `SVR:${serverFps.toFixed(1)} CLT:${clientFps.toFixed(1)} | ${idText} | ${first ? objData.objects.length : 0} objects`
       : `SVR:${serverFps.toFixed(1)} CLT:${clientFps.toFixed(1)} | ${idText} | no detections`;
     if (objData.model) document.title = `${objData.model} (${objData.quantize || 'fp16'})`;
-  } catch {}
+  } catch {
+    if (camRestarting) camStatus.textContent = 'перезапуск…';
+  }
   setTimeout(poll, 50);
 }
 
@@ -252,6 +386,7 @@ function drawObject(obj, idx) {
 
 }
 
+loadCameras();
 setTimeout(poll, 100);
 </script>
 </body>

@@ -8,6 +8,8 @@ import sys
 from enum import IntEnum
 from pathlib import Path
 
+from env_file import apply_camera_env
+
 if sys.version_info >= (3, 11):
     from enum import StrEnum
 else:
@@ -46,6 +48,10 @@ class Config:
     """Все параметры конфигурации приложения."""
 
     def __init__(self) -> None:
+        # Выбор камеры из веб-интерфейса хранится в .env и важнее окружения
+        # контейнера: `docker restart`/перезапуск процесса не меняет env,
+        # а .env перечитывается при каждом старте.
+        apply_camera_env()
         self.model: str = os.environ.get('MODEL', '')
         self.backend: Backend = Backend(os.environ.get('BACKEND', 'npu'))
         self.web_mode: WebMode = WebMode(int(os.environ.get('WEB_MODE', '0')))
@@ -80,6 +86,12 @@ class Config:
         # CAM_CSI_DEV: узел rkcif при двух камерах (например /dev/video11 для
         # CAM1); пусто = первый найденный stream_cif.
         self.cam_csi_dev: str = os.environ.get('CAM_CSI_DEV', '')
+        # CAM_USB_DEV: конкретная USB/V4L2 камера (узел /dev/videoN или
+        # стабильный путь /dev/v4l/by-id/...); пусто = первый найденный.
+        self.cam_usb_dev: str = os.environ.get('CAM_USB_DEV', '')
+        # CAM_GIGE_DEV: GigE Vision камера (Ethernet) — серийный номер, IP
+        # или имя устройства из pypylon; пусто = первая найденная.
+        self.cam_gige_dev: str = os.environ.get('CAM_GIGE_DEV', '')
         # Трекинг (по умолчанию выключен — деплой работает без него):
         # TRACKER=on|off; TRACKER_CMC — компенсация движения камеры sof|off;
         # TRACKER_REID — нейро-ReID (osnet, RKNN/ONNX), Фаза 2: off now.
@@ -142,7 +154,7 @@ class Config:
         )
         parser.add_argument(
             '--cam-mode',
-            choices=['auto', 'usb', 'file', 'ip'],
+            choices=['auto', 'usb', 'csi', 'file', 'ip'],
             default=cfg.cam_mode.value,
         )
         parser.add_argument('--cam-width', type=int, default=cfg.cam_width)
@@ -156,6 +168,21 @@ class Config:
         )
         parser.add_argument('--cam-source', default=cfg.cam_source)
         parser.add_argument('--cam-fps', type=int, default=cfg.cam_fps)
+        parser.add_argument(
+            '--cam-csi-dev',
+            default=cfg.cam_csi_dev,
+            help='узел rkcif для MIPI CSI (пусто = первый stream_cif)',
+        )
+        parser.add_argument(
+            '--cam-usb-dev',
+            default=cfg.cam_usb_dev,
+            help='USB/V4L2 камера: /dev/videoN или /dev/v4l/by-id/...',
+        )
+        parser.add_argument(
+            '--cam-gige-dev',
+            default=cfg.cam_gige_dev,
+            help='GigE (Ethernet) камера: серийный номер, IP или имя',
+        )
         parser.add_argument(
             '--tracker',
             choices=['off', 'on'],
@@ -189,6 +216,9 @@ class Config:
         cfg.cam_resolution = args.cam_resolution
         cfg.cam_source = args.cam_source
         cfg.cam_fps = args.cam_fps
+        cfg.cam_csi_dev = args.cam_csi_dev
+        cfg.cam_usb_dev = args.cam_usb_dev
+        cfg.cam_gige_dev = args.cam_gige_dev
         cfg.tracker = args.tracker
         cfg.tracker_cmc = args.tracker_cmc
         cfg.model_dir = args.model_dir

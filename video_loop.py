@@ -70,6 +70,8 @@ class VideoLoop:
             csi_ae_target=self.config.cam_csi_ae_target,
             csi_ae_clip=self.config.cam_csi_ae_clip,
             csi_dev=self.config.cam_csi_dev,
+            usb_dev=self.config.cam_usb_dev,
+            gige_dev=self.config.cam_gige_dev,
         )
         # Трекер создаётся только при TRACKER != off: дефолт-деплой не меняется.
         self._tracker = None
@@ -223,6 +225,11 @@ class VideoLoop:
         cutoff = now - 2.0
         self._fps_counter = [t for t in self._fps_counter if t > cutoff]
         self._fps = len(self._fps_counter) / 2.0 if len(self._fps_counter) > 1 else 0.0
+
+    @property
+    def source_name(self) -> str:
+        """Имя активного источника изображения (для UI и диагностики)."""
+        return self._cam.name if self._cam is not None else ''
 
     def stop(self) -> None:
         """Сигнал на остановку цикла."""
