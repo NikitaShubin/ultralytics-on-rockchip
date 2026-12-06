@@ -62,6 +62,9 @@ services:
       - CAM_CSI_GAIN=${CAM_CSI_GAIN:--1}
       - CAM_CSI_VTS=${CAM_CSI_VTS:-0}
       - CAM_CSI_SIZE=${CAM_CSI_SIZE:-4k}
+      # Цель AE по средней яркости 8-битного кадра (0..255): 56 ≈ «18% серого».
+      # Для сцены из белых стен значение надо выше (переопределяется в .env).
+      - CAM_CSI_AE_TARGET=${CAM_CSI_AE_TARGET:-56}
       - TEST_MODE=${TEST_MODE:-1}
       - JPEG_QUALITY=${JPEG_QUALITY:-85}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}

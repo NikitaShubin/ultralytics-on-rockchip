@@ -820,6 +820,7 @@ class CsiRawCamera(CameraSource):
         gain: int = -1,
         vts: int = 0,
         size: str = '4k',
+        ae_target: float = 0.0,
     ) -> None:
         self.width = width or 640
         self.height = height or 480
@@ -827,6 +828,9 @@ class CsiRawCamera(CameraSource):
         # Режим сенсора: '4k' (3840x2160, 15 fps) или '720p' (1284x720, до 90 fps).
         self.size = size if size in _CSI_MODES else '4k'
         self._vts_req = vts
+        # Цель AE по средней яркости 8-битного кадра (0 = дефолт): сцена из
+        # белых стен требует большего значения, чем «18% серого».
+        self._ae_target = ae_target if ae_target > 0 else _CSI_AE_TARGET
         self._vts_min = _CSI_MODES[self.size][2]
         self._vts_max = _CSI_VTS_MAX
         self._vts = self._vts_min
@@ -1037,33 +1041,36 @@ class CsiRawCamera(CameraSource):
             self._read_exposure()
             if not self._exposure:
                 self._exposure = self._vts - _CSI_EXP_GAP
-        ratio = _CSI_AE_TARGET / max(mean, 1.0)
-        # Мёртвая зона: на шуме и мелких колебаниях регистры не трогаем.
-        if 0.85 <= ratio <= 1.18:
+        ratio = self._ae_target / max(mean, 1.0)
+        # Мёртвая зона узкая: широкий допуск (было 0.85..1.18) делает итоговую
+        # яркость недетерминированной — AE застывает в любой точке ±18%.
+        if 0.97 <= ratio <= 1.03:
             return
-        # Демпфер: не больше 1.6x (0.68 EV) за шаг.
-        ratio = min(1.6, max(1 / 1.6, ratio))
+        # Демпфер: коррекция неполная (степень 0.7), поэтому подход к цели
+        # монотонный — перелёта и пилы нет даже при задержке регистра.
+        # Шаг ограничен 1.5x, чтобы режим не скакал между крайностями.
+        step = min(1.5, max(1 / 1.5, ratio ** 0.7))
         exp_max = self._vts - _CSI_EXP_GAP
         if ratio > 1:
             # Темно: сначала выдержка до предела кадра (это бесплатно по fps —
             # кадр всё равно длится VTS строк), затем усиление, затем длина кадра.
             if self._exposure < exp_max:
-                self._set_exposure(self._exposure * ratio)
+                self._set_exposure(self._exposure * step)
             elif self._gain < _CSI_GAIN_MAX:
                 self._set_gain(min(_CSI_GAIN_MAX,
-                                   self._gain + self._gain_steps(ratio)))
+                                   self._gain + self._gain_steps(step)))
             elif self._vts < self._vts_max:
-                self._set_vts(self._vts * ratio)
+                self._set_vts(self._vts * step)
             else:
                 return
         else:
             # Ярко: усиление вниз, затем выдержка (SHR0 растёт), затем кадр.
             if self._gain > 0:
-                self._set_gain(max(0, self._gain + self._gain_steps(ratio)))
+                self._set_gain(max(0, self._gain + self._gain_steps(step)))
             elif self._exposure > _CSI_EXP_MIN:
-                self._set_exposure(self._exposure * ratio)
+                self._set_exposure(self._exposure * step)
             elif self._vts > self._vts_min:
-                self._set_vts(self._vts * ratio)
+                self._set_vts(self._vts * step)
             else:
                 return
         self._ae_hold = 2
@@ -1304,6 +1311,7 @@ class CameraManager:
         csi_gain: int = -1,
         csi_vts: int = 0,
         csi_size: str = '4k',
+        csi_ae_target: float = 0.0,
     ) -> None:
         self.cam_mode = cam_mode
         self.width = width
@@ -1314,6 +1322,7 @@ class CameraManager:
         self.csi_gain = csi_gain
         self.csi_vts = csi_vts
         self.csi_size = csi_size
+        self.csi_ae_target = csi_ae_target
         self._source: CameraSource | None = None
         self._fallback_count = 0
         self._max_fallback = 2
@@ -1355,6 +1364,7 @@ class CameraManager:
                 gain=self.csi_gain,
                 vts=self.csi_vts,
                 size=self.csi_size,
+                ae_target=self.csi_ae_target,
             )
             if source.open():
                 self._source = source

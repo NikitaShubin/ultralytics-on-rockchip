@@ -70,6 +70,10 @@ class Config:
         # CAM_CSI_SIZE: режим сенсора — '4k' (3840x2160, 15 fps) или
         # '720p' (1284x720, до 90 fps; впятеро дешевле в распаковке).
         self.cam_csi_size: str = os.environ.get('CAM_CSI_SIZE', '4k')
+        # CAM_CSI_AE_TARGET: цель авто-экспозиции — средняя яркость 8-битного
+        # кадра (0..255). 56 ≈ 18% серого для обычной сцены; для сцены из
+        # белых стен нужно больше (иначе белое уходит в серое).
+        self.cam_csi_ae_target: float = float(os.environ.get('CAM_CSI_AE_TARGET', '56'))
         # Трекинг (по умолчанию выключен — деплой работает без него):
         # TRACKER=on|off; TRACKER_CMC — компенсация движения камеры sof|off;
         # TRACKER_REID — нейро-ReID (osnet, RKNN/ONNX), Фаза 2: off now.

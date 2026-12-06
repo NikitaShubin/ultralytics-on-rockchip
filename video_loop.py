@@ -67,6 +67,7 @@ class VideoLoop:
             csi_gain=self.config.cam_csi_gain,
             csi_vts=self.config.cam_csi_vts,
             csi_size=self.config.cam_csi_size,
+            csi_ae_target=self.config.cam_csi_ae_target,
         )
         # Трекер создаётся только при TRACKER != off: дефолт-деплой не меняется.
         self._tracker = None
