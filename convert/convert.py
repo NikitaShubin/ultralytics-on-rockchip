@@ -161,6 +161,23 @@ def _onnx_file(model_name: str) -> Path:
     return _cache_model_dir(model_name) / f"{model_name}.onnx"
 
 
+def _model_name_of(model_input: str) -> str:
+    """Имя модели по аргументу CLI: pretrained-имя или путь к файлу.
+
+    Для пути берётся имя файла без расширения (и без суффикса точности у
+    .rknn), чтобы все шаги — кеш, экспорт, деплой — работали с одним именем.
+    """
+    path = Path(model_input)
+    name = path.stem
+    if path.suffix == ".rknn":
+        for quant in QUANT_FLAGS:
+            suffix = f"_{quant}"
+            if name.endswith(suffix):
+                name = name[:-len(suffix)]
+                break
+    return name or str(path)
+
+
 # ---------------------------------------------------------------------------
 # Collision detection
 # ---------------------------------------------------------------------------
@@ -190,10 +207,11 @@ def _check_collision(model_name: str, model_input: Path | str) -> None:
                          ([existing_pt] if existing_pt.exists() else [])
 
         if existing_files:
-            # Сравниваем с первым найденным файлом
-            ref = existing_files[0]
-            if model_input.suffix == ref.suffix:
-                if _hash_file(model_input) != _hash_file(ref):
+            # Сравниваем с файлом того же формата: в кеше рядом лежат
+            # исходник (.pt/.onnx) и собранные RKNN — важен только исходник.
+            same = [f for f in existing_files if f.suffix == model_input.suffix]
+            if same:
+                if _hash_file(model_input) != _hash_file(same[0]):
                     raise RuntimeError(
                         f"Кеш содержит другую модель с именем '{model_name}' в {cache_dir}. "
                         f"Удалите {cache_dir} или переименуйте файл."
@@ -624,6 +642,110 @@ def _detect_model_info(pt_path):
     }
 
 
+def _detect_onnx_info(onnx_path):
+    """Параметры модели из ONNX (кастомный .onnx без .pt).
+
+    Ultralytics пишет в метаданные task/names/imgsz/kpt_shape/head — этого
+    достаточно для генерации постпроцесса. Strides, reg_max и nm уточняются
+    по формам выходов RK-opt (per-stride тензоры [1, C, H, W]).
+    """
+    import ast
+
+    import onnxruntime as rt
+
+    session = rt.InferenceSession(
+        str(onnx_path),
+        providers=["CPUExecutionProvider"],
+    )
+    meta = session.get_modelmeta().custom_metadata_map
+
+    def _literal(key, default):
+        raw = meta.get(key, "")
+        if not raw:
+            return default
+        try:
+            return ast.literal_eval(raw)
+        except (ValueError, SyntaxError):
+            return default
+
+    names_raw = _literal("names", {})
+    names = {}
+    if isinstance(names_raw, dict):
+        names = {int(k): str(v) for k, v in names_raw.items()}
+
+    input_shape = session.get_inputs()[0].shape
+    imgsz = _literal("imgsz", [640, 640])
+    if isinstance(imgsz, (list, tuple)) and imgsz:
+        input_size = int(imgsz[0])
+    elif isinstance(imgsz, int):
+        input_size = imgsz
+    else:
+        input_size = 640
+    if len(input_shape) == 4 and isinstance(input_shape[2], int):
+        input_size = int(input_shape[2])
+
+    grids: list[int] = []
+    box_channels = 0
+    nm = 0
+    for out in session.get_outputs():
+        shape = out.shape
+        if len(shape) != 4 or not isinstance(shape[2], int):
+            continue
+        h, w, channels = int(shape[2]), int(shape[3]), int(shape[1])
+        if h != w or input_size % h:
+            continue
+        stride = input_size // h
+        if stride < 8:
+            # Прототип масок сегментации: input_size/4, каналы = nm.
+            if stride == 4:
+                nm = channels
+            continue
+        if not box_channels:
+            box_channels = channels
+        if h not in grids:
+            grids.append(h)
+    grids.sort(reverse=True)
+    strides = [input_size // g for g in grids] or [8, 16, 32]
+
+    # box-выход RK-opt: 4 канала (без DFL) или 64 (reg_max=16).
+    reg_max = box_channels // 4 if box_channels in (4, 64) else 16
+    reg_max = max(1, reg_max)
+
+    kpt_shape = _literal("kpt_shape", None)
+    num_kpts = (
+        int(kpt_shape[0])
+        if isinstance(kpt_shape, (list, tuple)) and kpt_shape
+        else 0
+    )
+
+    task = meta.get("task", "detect")
+    head = meta.get("head", "")
+    if task == "segment" and nm == 0 and not num_kpts:
+        task = "semantic"
+
+    return {
+        "task": task,
+        "is_rtdetr": head == "RTDETRDecoder",
+        "strides": strides,
+        "grid_sizes": [input_size // s for s in strides],
+        "input_size": input_size,
+        "num_classes": len(names),
+        "names": names,
+        "num_kpts": num_kpts,
+        "nm": nm,
+        "reg_max": reg_max,
+        "head_type": head,
+    }
+
+
+def _model_info_for(model_name: str, onnx_src: str | Path) -> dict:
+    """Информация о модели: из .pt (предпочтительно) или из ONNX."""
+    pt = _pt_file(model_name)
+    if pt.exists():
+        return _detect_model_info(str(pt))
+    return _detect_onnx_info(str(onnx_src))
+
+
 # ---------------------------------------------------------------------------
 # Export functions
 # ---------------------------------------------------------------------------
@@ -677,6 +799,38 @@ def _calib_img_dir(data_root: Path) -> Path:
     raise RuntimeError(f"Нет изображений для калибровки в {root}")
 
 
+# Правило фьюза SDPA в rknn-toolkit2 2.5.0 падает IndexError на attention-
+# блоках YOLO26 (например, classify 224: [2,32,1,49]). Это ошибка самого
+# оптимизатора, а не модели: при повторе отключаем только это правило.
+_RKNN_DISABLE_RULES = ("fuse_exmatmul_add_mul_exsoftmax13_exmatmul_to_sdpa",)
+
+
+def _rknn_build_once(onnx_path, quantize, calib_txt, disable_rules=()):
+    """Одна попытка сборки RKNN (новый объект RKNN)."""
+    from rknn.api import RKNN
+
+    rknn = RKNN(verbose=False)
+    config_kwargs = {}
+    if disable_rules:
+        config_kwargs["disable_rules"] = list(disable_rules)
+    rknn.config(mean_values=[[0, 0, 0]], std_values=[[255, 255, 255]],
+                target_platform="rk3588", **config_kwargs)
+
+    ret = rknn.load_onnx(model=str(onnx_path))
+    if ret != 0:
+        rknn.release()
+        raise RuntimeError(f"load_onnx не удался: {ret}")
+
+    if quantize:
+        ret = rknn.build(do_quantization=True, dataset=calib_txt)
+    else:
+        ret = rknn.build(do_quantization=False)
+    if ret != 0:
+        rknn.release()
+        raise RuntimeError(f"rknn.build не удался: {ret}")
+    return rknn
+
+
 def _build_rknn(onnx_path, quantize, calib_dir=None):
     """Собрать RKNN из ONNX файла.
 
@@ -685,22 +839,13 @@ def _build_rknn(onnx_path, quantize, calib_dir=None):
     copy2(src, dst) падал бы 'same file'. Плюс при падении сборки в кеше не
     остаётся обрубленного rknn, который потом приняли бы за валидный.
     """
-    from rknn.api import RKNN
-
     onnx_abs = Path(onnx_path).resolve()
     stem = onnx_abs.stem
     suffix = "_int8.rknn" if quantize else "_fp16.rknn"
     tmp_dir = Path(tempfile.mkdtemp(prefix="rknn_build_"))
     rknn_path = str(tmp_dir / f"{stem}{suffix}")
 
-    rknn = RKNN(verbose=False)
-    rknn.config(mean_values=[[0, 0, 0]], std_values=[[255, 255, 255]],
-                target_platform="rk3588")
-
-    ret = rknn.load_onnx(model=str(onnx_path))
-    if ret != 0:
-        raise RuntimeError(f"load_onnx не удался: {ret}")
-
+    calib_txt = None
     if quantize:
         if calib_dir:
             log(f"Сборка RKNN (int8) с калибровкой из {calib_dir}")
@@ -712,16 +857,18 @@ def _build_rknn(onnx_path, quantize, calib_dir=None):
                     imgs.extend(Path(calib_dir).glob(ext))
                 for img_path in sorted(imgs)[:512]:
                     f.write(str(img_path) + "\n")
-            ret = rknn.build(do_quantization=True, dataset=calib_txt)
         else:
             log("Сборка RKNN (int8, без калибровки)")
-            ret = rknn.build(do_quantization=True)
     else:
         log("Сборка RKNN (fp16)")
-        ret = rknn.build(do_quantization=False)
 
-    if ret != 0:
-        raise RuntimeError(f"rknn.build не удался: {ret}")
+    try:
+        rknn = _rknn_build_once(onnx_abs, quantize, calib_txt)
+    except Exception as exc:
+        log(f"Сборка RKNN не удалась ({exc}); повтор без правила SDPA-фьюза")
+        rknn = _rknn_build_once(
+            onnx_abs, quantize, calib_txt, _RKNN_DISABLE_RULES,
+        )
 
     rknn.export_rknn(rknn_path)
     rknn.release()
@@ -958,24 +1105,7 @@ def run_convert(model_input: str, quantize: str, info: dict | None = None) -> Pa
     Возвращает путь к целевому файлу в кеше.
     """
     model_input_path = Path(model_input)
-
-    # Определяем имя модели
-    if model_input_path.is_absolute() or model_input_path.suffix in (".pt", ".onnx", ".rknn"):
-        # Кастомный файл
-        model_name = model_input_path.stem
-        if model_input_path.suffix == ".rknn":
-            model_name = model_input_path.stem  # "yolo26n-seg_int8" → need to strip suffix
-            # Попробовать найти имя без суффикса квантизации
-            for q in QUANT_FLAGS:
-                suffix = _rknn_suffix(q)
-                if model_name.endswith(suffix):
-                    model_name = model_name[:-len(suffix)]
-                    break
-    else:
-        # Имя модели (pretrained)
-        model_name = model_input_path.stem
-        if not model_name:
-            model_name = str(model_input_path)
+    model_name = _model_name_of(model_input)
 
     log(f"Модель: {model_name}, квантизация: {quantize}")
 
@@ -990,6 +1120,28 @@ def run_convert(model_input: str, quantize: str, info: dict | None = None) -> Pa
     # Проверка целевого файла в кеше
     target = _target_file(model_name, quantize)
     if target.exists():
+        log(f"Из кеша: {target}")
+        return target
+
+    # Кастомный файл: положить исходник в кеш, чтобы дальнейшие шаги
+    # (поиск промежуточного звена, экспорт, деплой) работали по обычной
+    # схеме. Для готового .rknn копирование сразу закрывает конвертацию.
+    if model_input_path.exists() and model_input_path.suffix in (".pt", ".onnx"):
+        staged = (
+            _pt_file(model_name)
+            if model_input_path.suffix == ".pt"
+            else _onnx_file(model_name)
+        )
+        if model_input_path.resolve() != staged.resolve():
+            shutil.copy2(str(model_input_path), str(staged))
+            log(f"Исходник скопирован в кеш: {staged}")
+    elif model_input_path.exists() and model_input_path.suffix == ".rknn":
+        shutil.copy2(str(model_input_path), str(target))
+        log(f"RKNN скопирован в кеш: {target}")
+        return target
+
+    if target.exists():
+        # .onnx на входе и режим --onnx: целевой файл — сам исходник.
         log(f"Из кеша: {target}")
         return target
 
@@ -1040,7 +1192,7 @@ def run_convert(model_input: str, quantize: str, info: dict | None = None) -> Pa
         if fmt in ("pt", "onnx"):
             # Есть .onnx → собираем RKNN
             onnx_src = _onnx_file(model_name) if fmt == "pt" else src
-            info_local = info or _detect_model_info(str(_pt_file(model_name)) if _pt_file(model_name).exists() else str(onnx_src))
+            info_local = info or _model_info_for(model_name, onnx_src)
 
             if quantize == "int8-calib":
                 task = info_local.get("task", "detect")
@@ -1174,13 +1326,21 @@ def main():
     quantize = args.quantize or "fp16"
 
     try:
+        model_name = _model_name_of(args.model)
         target = run_convert(args.model, quantize)
-        pt_path = _pt_file(args.model)
-        info = _detect_model_info(str(pt_path)) if pt_path.exists() else {}
-        _deploy_to_model(args.model, quantize, info)
+        pt_path = _pt_file(model_name)
+        onnx_path = _onnx_file(model_name)
+        if pt_path.exists():
+            info = _detect_model_info(str(pt_path))
+        elif onnx_path.exists():
+            info = _detect_onnx_info(str(onnx_path))
+        else:
+            info = {}
+            log("ВНИМАНИЕ: нет .pt/.onnx — постпроцесс не сгенерирован")
+        _deploy_to_model(model_name, quantize, info)
         print(json.dumps({
             "status": "OK",
-            "model": args.model,
+            "model": model_name,
             "quantize": quantize,
             "target": str(target),
         }))

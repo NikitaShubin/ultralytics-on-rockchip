@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 from enum import IntEnum
 from pathlib import Path
 
-from env_file import apply_camera_env
+from env_file import apply_local_env
 
 if sys.version_info >= (3, 11):
     from enum import StrEnum
@@ -41,6 +42,10 @@ class CameraMode(StrEnum):
 # Допустимые повороты кадра (CAM_ROTATE): кратные 90°.
 CAM_ROTATE_VALUES: tuple[int, ...] = (0, 90, 180, 270)
 
+# Допустимые отражения кадра (CAM_FLIP): h — по горизонтали, v — по
+# вертикали, hv — оба; пусто — без отражения.
+CAM_FLIP_VALUES: tuple[str, ...] = ('', 'h', 'v', 'hv')
+
 
 def _normalize_rotate(raw: str) -> int:
     """Привести CAM_ROTATE к 0/90/180/270 (мусор и прочее → 0)."""
@@ -49,6 +54,16 @@ def _normalize_rotate(raw: str) -> int:
     except (TypeError, ValueError):
         return 0
     return value if value in CAM_ROTATE_VALUES else 0
+
+
+def _normalize_flip(raw: str) -> str:
+    """Привести CAM_FLIP к ''/h/v/hv (none/off/both — синонимы)."""
+    value = (raw or '').strip().lower()
+    if value in ('none', 'off', '0'):
+        return ''
+    if value in ('both', 'vh'):
+        return 'hv'
+    return value if value in CAM_FLIP_VALUES else ''
 
 
 class MaskFormat(StrEnum):
@@ -61,10 +76,10 @@ class Config:
     """Все параметры конфигурации приложения."""
 
     def __init__(self) -> None:
-        # Выбор камеры из веб-интерфейса хранится в .env и важнее окружения
-        # контейнера: `docker restart`/перезапуск процесса не меняет env,
-        # а .env перечитывается при каждом старте.
-        apply_camera_env()
+        # Выбор из веб-интерфейса (камера, ориентация, модель) хранится в
+        # .env и важнее окружения контейнера: `docker restart`/перезапуск
+        # процесса не меняет env, а .env перечитывается при каждом старте.
+        apply_local_env()
         self.model: str = os.environ.get('MODEL', '')
         self.backend: Backend = Backend(os.environ.get('BACKEND', 'npu'))
         self.web_mode: WebMode = WebMode(int(os.environ.get('WEB_MODE', '0')))
@@ -109,6 +124,10 @@ class Config:
         # Нужен, когда камера закреплена вертикально или вверх ногами: НС
         # обучалась на нормальной ориентации и на перевёрнутом кадре косячит.
         self.cam_rotate: int = _normalize_rotate(os.environ.get('CAM_ROTATE', '0'))
+        # CAM_FLIP: отражение кадра перед инференсом — h (по горизонтали),
+        # v (по вертикали), hv (оба); пусто — без отражения. Применяется до
+        # поворота: так «зеркало» остаётся зеркалом при любой ориентации.
+        self.cam_flip: str = _normalize_flip(os.environ.get('CAM_FLIP', ''))
         # Трекинг (по умолчанию выключен — деплой работает без него):
         # TRACKER=on|off; TRACKER_CMC — компенсация движения камеры sof|off;
         # TRACKER_REID — нейро-ReID (osnet, RKNN/ONNX), Фаза 2: off now.
@@ -136,6 +155,14 @@ class Config:
         self.tracker_trails: bool = (os.environ.get('TRACKER_TRAILS', 'on')
                                      == 'on')
         self.model_dir: str = os.environ.get('MODEL_DIR', '/app/model')
+        # MODEL_QUANT: точность модели, выбранной в веб-интерфейсе —
+        # fp16/int8/int8-calib (суффикс файла <имя>_<точность>.rknn).
+        # Пусто — как раньше: model.rknn или quantize.txt из MODEL_DIR.
+        raw_quant = os.environ.get('MODEL_QUANT', '').strip()
+        self.model_quant: str = (
+            raw_quant if re.fullmatch(r'[A-Za-z0-9_-]+', raw_quant) else ''
+        )
+        self.rknn_suffix: str = f'_{self.model_quant}' if self.model_quant else ''
         self.host: str = os.environ.get('HOST', '0.0.0.0')
         self.port: int = int(os.environ.get('PORT', '5000'))
         self.jpeg_quality: int = int(os.environ.get('JPEG_QUALITY', '85'))
@@ -208,6 +235,12 @@ class Config:
             help='поворот кадра перед инференсом: 0/90/180/270',
         )
         parser.add_argument(
+            '--cam-flip',
+            choices=['none', 'h', 'v', 'hv'],
+            default=cfg.cam_flip or 'none',
+            help='отражение кадра перед инференсом: none/h/v/hv',
+        )
+        parser.add_argument(
             '--tracker',
             choices=['off', 'on'],
             default=cfg.tracker,
@@ -244,6 +277,7 @@ class Config:
         cfg.cam_usb_dev = args.cam_usb_dev
         cfg.cam_gige_dev = args.cam_gige_dev
         cfg.cam_rotate = args.cam_rotate
+        cfg.cam_flip = _normalize_flip(args.cam_flip)
         cfg.tracker = args.tracker
         cfg.tracker_cmc = args.tracker_cmc
         cfg.model_dir = args.model_dir

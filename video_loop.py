@@ -54,9 +54,11 @@ class VideoLoop:
     _trk_err_count: int = 0
     _tracker: Tracker | None = None
     _track_sig: tuple | None = None
-    # Поворот кадра перед инференсом (CAM_ROTATE: 0/90/180/270). Камеру
-    # могли закрепить вертикально/вверх ногами — НС на таком кадре косячит.
+    # Ориентация кадра перед инференсом: CAM_ROTATE (0/90/180/270) и
+    # CAM_FLIP (''/h/v/hv). Камеру могли закрепить вертикально/вверх ногами
+    # или она смотрит в зеркало — НС на таком кадре косячит.
     _rotation: int = 0
+    _flip: str = ''
     # ByteTrack-понижение порога детекции (TRACKER_CONF): постпроцесс
     # отдаёт детекции от _tracking_conf; unmatched ниже TRACK_HIGH скрыты.
     _tracking_conf: float = 0.0
@@ -68,8 +70,13 @@ class VideoLoop:
     async def run(self) -> None:
         """Главный цикл: открыть камеру, захватить, обработать, уведомить."""
         self._rotation = self.config.cam_rotate
-        if self._rotation:
-            log.info('поворот кадра: %d° (CAM_ROTATE, до инференса)', self._rotation)
+        self._flip = self.config.cam_flip
+        if self._rotation or self._flip:
+            log.info(
+                'ориентация кадра: поворот %d°, отражение %s (до инференса)',
+                self._rotation,
+                self._flip or 'нет',
+            )
         self._cam = CameraManager(
             cam_mode=self.config.cam_mode.value,
             width=self.config.cam_width,
@@ -126,9 +133,9 @@ class VideoLoop:
                 continue
             capture_ts = time.monotonic()
             self._frame_id += 1
-            # Поворот до инференса: детектор, постпроцесс, трекер и UI
+            # Ориентация до инференса: детектор, постпроцесс, трекер и UI
             # работают уже в «правильной» ориентации (координаты совпадают).
-            frame = self._rotate_frame(frame)
+            frame = self._orient_frame(frame)
             process_start = time.monotonic()
             try:
                 self._ensure_conf()
@@ -166,8 +173,16 @@ class VideoLoop:
                 cb(det_frame)
             await asyncio.sleep(0)
 
-    def _rotate_frame(self, frame: np.ndarray) -> np.ndarray:
-        """Повернуть кадр на CAM_ROTATE (0/90/180/270) перед инференсом."""
+    def _orient_frame(self, frame: np.ndarray) -> np.ndarray:
+        """Привести кадр к нормальной ориентации (CAM_FLIP + CAM_ROTATE).
+
+        Сначала отражение (в системе координат камеры), затем поворот:
+        так «зеркало» остаётся зеркалом при любой ориентации корпуса.
+        """
+        if self._flip in ('h', 'hv'):
+            frame = cv2.flip(frame, 1)
+        if self._flip in ('v', 'hv'):
+            frame = cv2.flip(frame, 0)
         op = _ROTATE_OPS.get(self._rotation)
         return cv2.rotate(frame, op) if op is not None else frame
 
@@ -256,6 +271,11 @@ class VideoLoop:
     def rotation(self) -> int:
         """Текущий поворот кадра в градусах (0/90/180/270)."""
         return self._rotation
+
+    @property
+    def flip(self) -> str:
+        """Текущее отражение кадра: ''/h/v/hv."""
+        return self._flip
 
     def stop(self) -> None:
         """Сигнал на остановку цикла."""

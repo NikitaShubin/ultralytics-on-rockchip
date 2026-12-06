@@ -65,7 +65,8 @@ async def amain() -> None:
         model_dir=config.model_dir,
         model_name=config.model,
         backend=config.backend.value,
-        quantize=config.quantize,
+        rknn_suffix=config.rknn_suffix,
+        quantize=config.model_quant or config.quantize,
     )
 
     video_loop = VideoLoop(pipeline=pipeline, config=config)

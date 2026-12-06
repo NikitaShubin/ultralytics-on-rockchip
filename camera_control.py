@@ -45,6 +45,9 @@ _SAFE_VALUE_RE = re.compile(r'^[A-Za-z0-9._:/+\-]+$')
 # Допустимые повороты кадра (CAM_ROTATE).
 ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
 
+# Допустимые отражения кадра (CAM_FLIP): h/v/hv, пусто — без отражения.
+FLIPS: tuple[str, ...] = ('', 'h', 'v', 'hv')
+
 
 def _video_nodes() -> list[str]:
     """Узлы /dev/videoN в числовом порядке (video2 раньше video10)."""
@@ -360,6 +363,19 @@ def apply_choice(kind: str, value: str) -> dict[str, str]:
     update_env(updates)
     os.environ.update(updates)
     return updates
+
+
+def normalize_flip(raw: str) -> str:
+    """Привести отражение к ''/h/v/hv (none/off/both — синонимы)."""
+    value = str(raw or '').strip().lower()
+    value = {'none': '', 'off': '', '0': '', 'both': 'hv', 'vh': 'hv'}.get(
+        value,
+        value,
+    )
+    if value not in FLIPS:
+        msg = f'недопустимое отражение: {raw}'
+        raise ValueError(msg)
+    return value
 
 
 def save_rotation(deg: int) -> dict[str, str]:

@@ -29,6 +29,7 @@ services:
       - ./config.py:/app/config.py
       - ./camera_source.py:/app/camera_source.py
       - ./camera_control.py:/app/camera_control.py
+      - ./model_control.py:/app/model_control.py
       - ./env_file.py:/app/env_file.py
       - ./video_loop.py:/app/video_loop.py
       - ./tracker.py:/app/tracker.py
@@ -50,6 +51,9 @@ services:
       - BACKEND=${BACKEND:-npu}
       - MODEL=${MODEL:-}
       - MODEL_DIR=${MODEL_DIR:-/app/model}
+      # Точность выбранной модели: fp16/int8/int8-calib (суффикс
+      # <имя>_<точность>.rknn). Пусто — model.rknn/quantize.txt из MODEL_DIR.
+      - MODEL_QUANT=${MODEL_QUANT:-}
       - WEB_MODE=${WEB_MODE:-2}
       - CAM_MODE=${CAM_MODE:-auto}
       # Замена камеры видеофайлом (медленная отладка): CAM_MODE=file
@@ -84,6 +88,8 @@ services:
       # Поворот кадра перед инференсом: 0/90/180/270 (камера может стоять
       # вертикально или вверх ногами). Меняется из веб-интерфейса.
       - CAM_ROTATE=${CAM_ROTATE:-0}
+      # Отражение кадра перед инференсом: пусто/h/v/hv (зеркальная камера).
+      - CAM_FLIP=${CAM_FLIP:-}
       # .env, который правит веб-интерфейс при смене камеры (см. ./:/host).
       - PERCEPT_ENV_FILE=/host/.env
       - TEST_MODE=${TEST_MODE:-1}

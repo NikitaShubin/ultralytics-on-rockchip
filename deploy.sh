@@ -46,6 +46,16 @@ detect_dataset() {
     esac
 }
 
+# deploy.sh деплоит модель в model/ — это источник истины. Веб-интерфейс
+# хранит свой выбор в .env (MODEL_DIR/MODEL/MODEL_QUANT) и он важнее env
+# контейнера, поэтому перед запуском возвращаем выбор на model/.
+reset_web_model() {
+    python3 - <<'PY'
+from env_file import update_env
+update_env({'MODEL_DIR': '/app/model', 'MODEL': '', 'MODEL_QUANT': ''})
+PY
+}
+
 # Гарантируем mount-точки до любого вызова Docker
 ensure_mountpoints
 
@@ -107,11 +117,10 @@ fi
 # Запуск сервиса
 echo "=== Запуск сервиса ==="
 ensure_mountpoints
-if [ -n "$MODEL" ] && [ -n "$BACKEND" ]; then
-    MODEL="$MODEL" BACKEND="$BACKEND" WEB_MODE=2 docker compose up -d --build
-elif [ -n "$MODEL" ]; then
-    MODEL="$MODEL" WEB_MODE=2 docker compose up -d --build
-elif [ -n "$BACKEND" ]; then
+reset_web_model
+# MODEL не передаём: имя берётся из model/model_name.txt, который записал
+# конвертер (для кастомного пути это чистое имя файла, а не путь).
+if [ -n "$BACKEND" ]; then
     BACKEND="$BACKEND" WEB_MODE=2 docker compose up -d --build
 else
     WEB_MODE=2 docker compose up -d --build

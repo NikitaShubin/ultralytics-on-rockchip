@@ -219,7 +219,21 @@ CAM_MODE=ip CAM_SOURCE=192.168.5.1 docker compose up -d
 
 ## Управление моделями
 
-Переключение по имени через `/reload` (без копирования файлов):
+Активная модель выбирается в веб-интерфейсе: кнопка **⚙** справа сверху → «Модель» +
+«Точность» → **ОК**. В списке — модель по умолчанию из `model/` и все готовые модели из
+`cache/<модель>/` (у которых есть `postprocess.py` и хотя бы один `.rknn`). ОК пишет в `.env`:
+
+```dotenv
+MODEL_DIR=/app/cache/yolo26n-seg   # или /app/model
+MODEL=yolo26n-seg
+MODEL_QUANT=int8                   # fp16 | int8 | int8-calib (пусто = model.rknn)
+```
+
+и перезапускает процесс (`os.execv`). `.env` важнее окружения контейнера, поэтому
+`docker restart` выбор не сбрасывает. Вернуть модель по умолчанию — выбрать её в списке
+(пишет `MODEL_DIR=/app/model`).
+
+Для совместимости остался и старый способ — `/reload` (только `model/`, без `.env`):
 
 ```bash
 curl "http://localhost:5000/reload?model=yolo26n-sem&backend=cpu"
@@ -235,11 +249,32 @@ curl "http://localhost:5000/reload?model=yolo11n-pose&rknn_suffix=_int8"
 
 ## Конвертация новой модели
 
-Скопировать `.pt` в `convert/weights/` и запустить:
+Можно указать имя pretrained-модели или путь к своему файлу `.pt` / `.onnx`:
 
 ```bash
 cd convert
-docker compose run --rm convert my-model.pt
+docker compose run --rm convert my-model.pt                 # свой .pt из weights/
+docker compose run --rm convert /app/convert/weights/my.pt  # то же по абсолютному пути
+docker compose run --rm convert my-model.onnx               # готовый ONNX (RK-opt или стандартный)
+docker compose run --rm convert my-model.pt --int8-calib
+```
+
+- Файл должен быть доступен внутри контейнера: положите его в `convert/weights/`
+  (каталог смонтирован как `/app/convert/weights`) или в `convert/`.
+- Имя модели = имя файла без расширения (путь и расширение отбрасываются); в `cache/<имя>/`
+  кешируются исходник, ONNX и RKNN-варианты.
+- Для `.pt` постпроцесс генерируется по голове модели; для `.onnx` — по метаданным
+  ultralytics (`task/names/imgsz/head`) и формам выходов (strides, reg_max, nm).
+- Результат копируется в `model/` (`model.rknn` + `postprocess.py` + `model_name.txt` +
+  `quantize.txt`) и сразу становится моделью по умолчанию. `deploy.sh` сбрасывает выбор
+  веб-интерфейса (`MODEL_DIR=/app/model`), чтобы он не перекрыл только что сконвертированную
+  модель.
+
+Тот же результат через `deploy.sh` (конвертация + перезапуск сервиса):
+
+```bash
+./deploy.sh weights/my-model.pt --fp16
+./deploy.sh weights/my-model.onnx --int8
 ```
 
 Конвертер (образ `percept-converter:latest` — надстройка над `percept-percept:latest` с
@@ -629,11 +664,15 @@ watch -n1 'cat /sys/class/devfreq/fdab0000.npu/load'
 ./deploy.sh yolo26n-cls --int8-calib  # INT8 с калибровкой (ImageNet)
 ./deploy.sh                    # только запуск (использует .rknn из /model)
 ./deploy.sh yolo26n-pose --full-test  # конвертация + FPS тест
+./deploy.sh weights/my-model.pt --fp16   # своя модель из convert/weights/
+./deploy.sh weights/my-model.onnx --int8 # свой ONNX
 ```
 Автозагрузка нужного датасета при первом запуске (COCO/DOTA/Cityscapes/ImageNet).
 При конвертации записывает имя модели в `model/model_name.txt` и тип квантизации в `model/quantize.txt`.
 Сервис читает оба файла при старте — имя модели и тип отображаются в заголовке вкладки браузера и в ответе `/objects`.
-Переменные окружения: `MODEL`, `WEB_MODE`.
+`deploy.sh` сбрасывает выбор модели из веб-интерфейса в `.env` (`MODEL_DIR=/app/model`,
+`MODEL=`/`MODEL_QUANT=`), поэтому развёрнутая им модель не перекрывается прежним выбором.
+Переменные окружения: `WEB_MODE`, `BACKEND` (для `--onnx`); имя модели берётся из `model_name.txt`.
 
 ### Стресс-тест
 - `stress_test.sh` — bash-скрипт: NPU (через Python rknnlite) + CPU/RAM (stress), мониторинг температур, NPU load, CPU load

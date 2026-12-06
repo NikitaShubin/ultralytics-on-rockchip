@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -12,8 +13,10 @@ import numpy as np
 from flask import Flask, Response, request
 
 import camera_control
+import model_control
 from camera_source import _make_no_cam_placeholder
 from detector_frame import objects_to_api
+from env_file import update_env
 
 if TYPE_CHECKING:
     from config import Config
@@ -220,6 +223,88 @@ def create_app(
             'started_at': PROCESS_START,
             'source': loop.source_name if loop is not None else '',
             'rotation': loop.rotation if loop is not None else config.cam_rotate,
+            'flip': loop.flip if loop is not None else config.cam_flip,
+        }
+
+    @app.route('/settings')
+    def settings() -> dict:
+        """Всё для меню настроек: камеры, модели, ориентация кадра."""
+        active_source = loop.source_name if loop is not None else ''
+        cameras = camera_control.list_cameras(config, active_source=active_source)
+        models = model_control.list_models(config)
+        return {
+            'cameras': cameras['cameras'],
+            'camera': cameras['current'],
+            'active': active_source,
+            'writable': cameras.get('writable', True),
+            'models': models['models'],
+            'model': models['current'],
+            'rotation': loop.rotation if loop is not None else config.cam_rotate,
+            'flip': loop.flip if loop is not None else config.cam_flip,
+            'started_at': PROCESS_START,
+        }
+
+    @app.route('/settings', methods=['POST'])
+    def save_settings() -> dict | tuple[dict, int]:
+        """Применить меню настроек: один раз записать .env и перезапустить."""
+        payload = request.get_json(silent=True) or request.form
+        updates: dict[str, str] = {}
+
+        camera = payload.get('camera')
+        if camera is not None and str(camera).strip():
+            choice = str(camera).strip()
+            parsed = camera_control.parse_choice(choice)
+            if parsed is None:
+                return {'ok': False, 'error': f'неизвестный источник: {choice}'}, 400
+            if not camera_control.validate_choice(*parsed):
+                return {'ok': False, 'error': f'источник недоступен: {choice}'}, 400
+            updates.update(camera_control.choice_to_env(*parsed))
+
+        if 'rotation' in payload:
+            try:
+                deg = int(payload.get('rotation')) % 360
+            except (TypeError, ValueError):
+                return {'ok': False, 'error': 'угол должен быть целым числом'}, 400
+            if deg not in camera_control.ROTATIONS:
+                return {'ok': False, 'error': 'угол должен быть кратен 90°'}, 400
+            updates['CAM_ROTATE'] = str(deg)
+
+        if 'flip' in payload:
+            try:
+                flip = camera_control.normalize_flip(payload.get('flip'))
+            except ValueError as exc:
+                return {'ok': False, 'error': str(exc)}, 400
+            updates['CAM_FLIP'] = flip
+
+        model_id = payload.get('model')
+        if model_id is not None and str(model_id).strip():
+            try:
+                updates.update(model_control.model_env(
+                    str(model_id).strip(),
+                    str(payload.get('quant') or ''),
+                ))
+            except ValueError as exc:
+                return {'ok': False, 'error': str(exc)}, 400
+
+        if not updates:
+            return {'ok': True, 'restart': False, 'env': {}}
+        try:
+            update_env(updates)
+        except OSError as exc:
+            log.exception('не удалось сохранить настройки')
+            return {
+                'ok': False,
+                'error': f'не удалось записать {camera_control.env_file_path()}: {exc}',
+            }, 500
+        os.environ.update(updates)
+        log.info('настройки: %s', updates)
+        camera_control.schedule_restart()
+        return {
+            'ok': True,
+            'restart': True,
+            'env': updates,
+            'rotation': int(updates.get('CAM_ROTATE', config.cam_rotate)),
+            'flip': updates.get('CAM_FLIP', config.cam_flip),
         }
 
     @app.route('/cameras')
@@ -230,6 +315,7 @@ def create_app(
             active_source=loop.source_name if loop is not None else '',
         )
         data['rotation'] = loop.rotation if loop is not None else config.cam_rotate
+        data['flip'] = loop.flip if loop is not None else config.cam_flip
         return data
 
     @app.route('/camera', methods=['POST'])

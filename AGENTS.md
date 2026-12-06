@@ -743,17 +743,58 @@ RKNN-деплой отложен по решению пользователя. �
 
 ### Поворот кадра CAM_ROTATE (2026-12-06)
 
-- **`CAM_ROTATE=0|90|180|270`** — поворот кадра ПЕРЕД инференсом (`VideoLoop._rotate_frame`,
+- **`CAM_ROTATE=0|90|180|270`** — поворот кадра ПЕРЕД инференсом (`VideoLoop._orient_frame`,
   сразу после чтения камеры): детектор, постпроцесс, трекер и UI работают уже в правильной
   ориентации, координаты совпадают. Нужен, когда камера закреплена вертикально или вверх ногами:
   НС обучалась на нормальной ориентации и на перевёрнутом кадре косячит.
-- Читается из `.env` при старте (`apply_camera_env` → `Config.cam_rotate`, мусор → 0), есть CLI
+- Читается из `.env` при старте (`apply_local_env` → `Config.cam_rotate`, мусор → 0), есть CLI
   `--cam-rotate`. Живой смены НЕТ — по аналогии со сменой камеры: `POST /rotation {"deg": 90}`
   пишет `CAM_ROTATE` в `.env` и перезапускает процесс через `os.execv`; UI ждёт смену `started_at`
   и перезагружает страницу. Неверный угол → 400.
 - **Проверено**: 90/270 дают кадр 480×640, 180/0 — 640×480 (исходный 640×480); `.env` сохраняет
   комментарии; после `docker restart` (env контейнера `CAM_ROTATE=0`) сервис поднялся с 90 из
   `.env` — выбор из `.env` важнее окружения контейнера.
+
+### Единое меню настроек: шестерёнка, модель, отражение (2026-12-06)
+
+- **UI**: одна полупрозрачная кнопка **⚙** справа сверху (проявляется по наведению/фокусу) →
+  модальное меню: камера, модель, точность, поворот 0/90/180/−90, отражение H/V, ОК/Отмена.
+  Изменения копятся локально и применяются только по **ОК** (Отмена закрывает без записи);
+  при открытии меню списки заново запрашиваются из `GET /settings`. После ОК UI ждёт смену
+  `started_at` в `/objects` и перезагружает страницу.
+- **`GET/POST /settings`** (`app.py`) — единая точка: камера + модель + поворот + отражение;
+  один `update_env` и один перезапуск `os.execv` (`camera_control.schedule_restart`).
+  Старые `/camera`, `/rotation`, `/cameras` оставлены для совместимости.
+- **Отражение `CAM_FLIP`** (`''/h/v/hv`, CLI `--cam-flip`): применяется в `VideoLoop`
+  **до поворота** (`_orient_frame`), чтобы «зеркало» оставалось зеркалом при любой ориентации
+  корпуса.
+- **Модель**: `MODEL_DIR` + `MODEL` + `MODEL_QUANT` (`fp16`/`int8`/`int8-calib`) в `.env`.
+  `Config.model_quant` → `rknn_suffix='_fp16'` и т.п. → `ModelBackend` ищет
+  `<имя>_<точность>.rknn`; постпроцесс — `<имя>_postprocess.py` → `postprocess.py`.
+  Список моделей — `model_control.py`: `model/` («по умолчанию») + все `cache/<модель>/`
+  с postprocess и хотя бы одним `.rknn` (сейчас 113 + default; `run_seg`/`run_sem` — bundle
+  с `model_name.txt`). Ничего не копируется: `cache` смонтирован ro, модель берётся на месте.
+- **`.env` — источник истины**: `env_file.apply_local_env()` в начале `Config.__init__`
+  перекрывает env контейнера (иначе `docker restart` вернул бы старый выбор). Compose
+  пробрасывает `MODEL_DIR/MODEL/MODEL_QUANT/CAM_ROTATE/CAM_FLIP`.
+- **`deploy.sh` сбрасывает выбор модели** (`MODEL_DIR=/app/model`, `MODEL=`, `MODEL_QUANT=`)
+  перед `docker compose up`: старый способ деплоя в `model/` снова главный и не перекрывается
+  прежним выбором из веб-интерфейса. `MODEL` больше не передаётся в compose — имя берётся из
+  `model/model_name.txt`.
+- **Кастомные модели (`convert/convert.py`)**: путь `.pt`/`.onnx` нормализуется в имя
+  (stem; у `.rknn` срезается `_fp16`/`_int8`/`_int8-calib`), исходник копируется в
+  `cache/<имя>/`, поэтому работают `./deploy.sh weights/my.pt` и
+  `./deploy.sh weights/my.onnx`. Для `.onnx` параметры постпроцесса берутся из метаданных
+  ultralytics (`task/names/imgsz/kpt_shape/head`) + форм выходов (strides, reg_max, nm):
+  `_detect_onnx_info`. `_check_collision` сравнивает файл с кешем ТОГО ЖЕ расширения
+  (иначе повторная конвертация своего `.pt` падала на «другом расширении»).
+- **Обход бага rknn-toolkit2 2.5.0**: фьюз `fuse_exmatmul_add_mul_exsoftmax13_exmatmul_to_sdpa`
+  падает `IndexError` на attention YOLO26 (classify 224: `[2,32,1,49]`). `_build_rknn` при
+  ошибке повторяет сборку с `disable_rules=[...]` — конверсия проходит.
+- **Проверено (2026-12-06)**: `/settings` 114 моделей; переключение default → `cache:yolo26n-seg`
+  int8 (model/quant/flip/rotation видны в `/objects`, 15 fps) → обратно default fp16 (10 fps,
+  CAM1 `/dev/video11`, поворот 180). Неверные значения (45°, flip=x, неизвестная
+  камера/модель/точность) → 400 без записи `.env`.
 
 ### Next Move
 
@@ -773,7 +814,9 @@ RKNN-деплой отложен по решению пользователя. �
 - `PLAN.md` — план/статус всей работы (источник истины)
 - `camera_control.py` — список камер для вебморды (`/cameras`), разбор/валидация выбора,
   запись в `.env`, перезапуск через `os.execv`; `env_file.py` — чтение/правка `.env`
-  (`apply_camera_env` в `Config.__init__`, `update_env` на месте, без rename)
+  (`apply_local_env` в `Config.__init__`, `update_env` на месте, без rename);
+  `model_control.py` — каталог моделей (`model/` + `cache/`), выбор `MODEL_DIR`/`MODEL`/
+  `MODEL_QUANT`; `app.py` — `GET/POST /settings` (камера+модель+ориентация за один перезапуск)
 - `tracker.py` — свой трекер (Kalman XYAH, ByteTrack-стиль 2-pass, CMC, ReID-фузия визуальных
   эмбеддингов, сбросы по loops/смене модели, Фаза 4: coast/lost-треки + trail-хвосты);
   `reid.py` — ReidEngine (RKNN osnet_x1_0_market

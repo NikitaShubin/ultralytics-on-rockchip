@@ -14,64 +14,119 @@ canvas { display: block; }
   font: 13px/1.4 monospace; pointer-events: none;
   text-shadow: 0 0 4px #000;
 }
-#cam-panel, #rot-panel {
-  position: fixed; top: 8px; z-index: 10;
-  display: flex; align-items: center; gap: 6px;
-  padding: 4px 6px; border: 1px solid #0f0; border-radius: 4px;
+#gear {
+  position: fixed; top: 8px; right: 8px; z-index: 20;
+  width: 36px; height: 36px; padding: 0;
   background: rgba(0, 0, 0, .62); color: #0f0;
-  font: 12px/1.4 monospace;
+  border: 1px solid #0f0; border-radius: 50%;
+  font: 20px/1 monospace; cursor: pointer;
   box-shadow: 0 0 6px rgba(0, 255, 0, .25);
-  /* Полупрозрачны, чтобы не закрывать кадр; проявляются по наведению,
-     фокусу (клик/тап) или классу .expanded на тач-устройствах. */
+  /* Полупрозрачна, чтобы не закрывать кадр; проявляется по наведению/фокусу. */
   opacity: .38;
-  transition: opacity .15s ease;
+  transition: opacity .15s ease, transform .15s ease;
 }
-#cam-panel { left: 8px; max-width: calc(100vw - 136px); }
-#rot-panel { right: 8px; }
-#cam-panel:hover,
-#rot-panel:hover,
-#cam-panel:focus-within,
-#rot-panel:focus-within,
-#cam-panel.expanded,
-#rot-panel.expanded {
-  opacity: 1;
+#gear:hover, #gear:focus-visible, #gear.open { opacity: 1; }
+#gear.open { transform: rotate(45deg); }
+
+#settings {
+  position: fixed; inset: 0; z-index: 30;
+  display: none; align-items: center; justify-content: center;
+  padding: 12px; background: rgba(0, 0, 0, .55);
 }
-@media (prefers-reduced-motion: reduce) {
-  #cam-panel, #rot-panel { transition: none; }
+#settings.open { display: flex; }
+#settings-card {
+  width: min(470px, 100%); max-height: calc(100vh - 24px); overflow: auto;
+  padding: 12px 14px;
+  background: rgba(8, 12, 8, .96); color: #0f0;
+  border: 1px solid #0f0; border-radius: 6px;
+  box-shadow: 0 0 18px rgba(0, 255, 0, .35);
+  font: 13px/1.45 monospace;
 }
-#cam-panel select {
-  max-width: 62vw; min-width: 0; padding: 2px 4px;
+#settings-card h2 {
+  margin-bottom: 10px; font-size: 15px; font-weight: normal;
+  letter-spacing: .08em;
+}
+.set-row {
+  display: grid; grid-template-columns: 92px 1fr;
+  gap: 8px; align-items: center; margin-bottom: 9px;
+}
+.set-row > label { color: #8f8; }
+.set-row select {
+  width: 100%; min-width: 0; padding: 3px 5px;
   background: #111; color: #0f0; border: 1px solid #0f0;
   border-radius: 3px; font: inherit;
 }
-#cam-panel select:disabled { opacity: .6; }
-#rot-panel button {
-  min-width: 26px; height: 22px; padding: 0 5px;
+.set-row select:disabled { opacity: .6; }
+.seg { display: flex; gap: 4px; flex-wrap: wrap; }
+.seg button {
+  flex: 1 1 auto; min-width: 52px; padding: 4px 6px;
   background: #111; color: #0f0; border: 1px solid #0f0;
-  border-radius: 3px; font: 15px/1 monospace; cursor: pointer;
+  border-radius: 3px; font: inherit; cursor: pointer;
 }
-#rot-panel button:disabled { opacity: .5; cursor: default; }
-#rot-value { min-width: 4ch; text-align: center; }
-#cam-status, #rot-status {
-  color: #ff0; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis; max-width: 40vw;
+.seg button.active { background: #0f0; color: #000; }
+.checks { display: flex; gap: 14px; flex-wrap: wrap; }
+.checks label {
+  display: inline-flex; gap: 5px; align-items: center; cursor: pointer;
+}
+.checks input { accent-color: #0f0; }
+#set-actions {
+  display: flex; gap: 8px; align-items: center; margin-top: 12px;
+}
+#set-status { flex: 1; color: #ff0; min-height: 1.4em; }
+#set-actions button {
+  padding: 5px 14px;
+  background: #111; color: #0f0; border: 1px solid #0f0;
+  border-radius: 3px; font: inherit; cursor: pointer;
+}
+#set-actions button#set-ok { background: #0f0; color: #000; font-weight: bold; }
+#set-actions button:disabled { opacity: .45; cursor: default; }
+@media (prefers-reduced-motion: reduce) {
+  #gear { transition: none; }
 }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="info"></div>
-<div id="cam-panel" class="hud-panel" title="Источник изображения">
-  <select id="cam-select" aria-label="Камера"></select>
-  <span id="cam-status"></span>
-</div>
-<div id="rot-panel" class="hud-panel" title="Поворот кадра (кратно 90°)">
-  <button id="rot-ccw" type="button" title="Против часовой стрелки"
-          aria-label="Повернуть против часовой стрелки">⟲</button>
-  <span id="rot-value">0°</span>
-  <button id="rot-cw" type="button" title="По часовой стрелке"
-          aria-label="Повернуть по часовой стрелке">⟳</button>
-  <span id="rot-status"></span>
+<button id="gear" type="button" title="Настройки" aria-label="Настройки"
+        aria-haspopup="dialog" aria-expanded="false">⚙</button>
+<div id="settings" role="dialog" aria-modal="true" aria-labelledby="set-title">
+  <div id="settings-card">
+    <h2 id="set-title">НАСТРОЙКИ</h2>
+    <div class="set-row">
+      <label for="set-camera">Камера</label>
+      <select id="set-camera"></select>
+    </div>
+    <div class="set-row">
+      <label for="set-model">Модель</label>
+      <select id="set-model"></select>
+    </div>
+    <div class="set-row">
+      <label for="set-quant">Точность</label>
+      <select id="set-quant"></select>
+    </div>
+    <div class="set-row">
+      <label>Поворот</label>
+      <div class="seg" id="set-rotate">
+        <button type="button" data-deg="0">0°</button>
+        <button type="button" data-deg="90">90°</button>
+        <button type="button" data-deg="180">180°</button>
+        <button type="button" data-deg="270">−90°</button>
+      </div>
+    </div>
+    <div class="set-row">
+      <label>Отражение</label>
+      <div class="checks">
+        <label><input type="checkbox" id="set-flip-h"> по горизонтали</label>
+        <label><input type="checkbox" id="set-flip-v"> по вертикали</label>
+      </div>
+    </div>
+    <div id="set-actions">
+      <span id="set-status"></span>
+      <button type="button" id="set-cancel">Отмена</button>
+      <button type="button" id="set-ok" disabled>ОК</button>
+    </div>
+  </div>
 </div>
 <script>
 const COCO_SKELETON = [
@@ -121,55 +176,34 @@ let serverFps = 0;
 let clientFpsHistory = [];
 let clientFps = 0;
 let lastFrameId = -1;
+// Время старта процесса: по его смене понимаем, что сервис перезапустился,
+// и сбрасываем счётчик кадров (у нового процесса frame_id начинается с 1).
+let bootStartedAt = null;
 // Масштаб отображения: css-пикселей на пиксель кадра. Нужен, чтобы рамки и
 // подписи выглядели одинаково при любом разрешении камеры.
 let viewScale = 1;
 
-// --- Выбор камеры (список из /cameras, запись .env + перезапуск) ---
-const camSelect = document.getElementById('cam-select');
-const camStatus = document.getElementById('cam-status');
-let camCurrent = '';
-let bootStartedAt = null;
-let camRestarting = false;
+// --- Настройки: шестерёнка → меню (камера/модель/поворот/отражение) ---
+// Изменения копятся локально и применяются только по ОК: один POST
+// /settings пишет .env и перезапускает процесс (os.execv). Отмена
+// закрывает меню, ничего не записывая.
+const gear = document.getElementById('gear');
+const settingsModal = document.getElementById('settings');
+const setCamera = document.getElementById('set-camera');
+const setModel = document.getElementById('set-model');
+const setQuant = document.getElementById('set-quant');
+const setRotate = document.getElementById('set-rotate');
+const setFlipH = document.getElementById('set-flip-h');
+const setFlipV = document.getElementById('set-flip-v');
+const setStatus = document.getElementById('set-status');
+const setOk = document.getElementById('set-ok');
+const setCancel = document.getElementById('set-cancel');
 
-// --- Поворот кадра (CAM_ROTATE в .env, применяется после перезапуска) ---
-const rotValue = document.getElementById('rot-value');
-const rotStatus = document.getElementById('rot-status');
-const rotCw = document.getElementById('rot-cw');
-const rotCcw = document.getElementById('rot-ccw');
-let rotCurrent = 0;
-
-function updateRotLabel() {
-  rotValue.textContent = `${rotCurrent}°`;
-}
-
-function setRotEnabled(enabled) {
-  rotCw.disabled = !enabled;
-  rotCcw.disabled = !enabled;
-}
-
-function beginRestart(statusEl, text) {
-  camRestarting = true;
-  camSelect.disabled = true;
-  setRotEnabled(false);
-  statusEl.textContent = text;
-  // Страховка: если процесс не поднялся, вернуть управление через 30 с.
-  setTimeout(() => {
-    if (!camRestarting) return;
-    camRestarting = false;
-    camSelect.disabled = false;
-    setRotEnabled(true);
-    camStatus.textContent = 'нет ответа — обновите страницу';
-    rotStatus.textContent = '';
-  }, 30000);
-}
-
-function abortRestart(statusEl, text) {
-  camRestarting = false;
-  camSelect.disabled = false;
-  setRotEnabled(true);
-  statusEl.textContent = text;
-}
+let settingsLoaded = false;
+let settingsBusy = false;
+let settingsInitial = null;
+let settingsModels = [];
+let settingsStartedAt = null;
 
 const CAM_GROUPS = {
   auto: 'Источник',
@@ -179,9 +213,15 @@ const CAM_GROUPS = {
   gige: 'Ethernet (GigE)',
   file: 'Файл',
 };
+const QUANT_LABELS = {
+  '': 'по умолчанию',
+  fp16: 'fp16 — точнее',
+  int8: 'int8 — быстрее',
+  'int8-calib': 'int8-calib — калиброванная',
+};
 
 function renderCameras(cameras, current) {
-  camSelect.innerHTML = '';
+  setCamera.innerHTML = '';
   const byKind = new Map();
   for (const cam of cameras) {
     if (!byKind.has(cam.kind)) byKind.set(cam.kind, []);
@@ -200,102 +240,214 @@ function renderCameras(cameras, current) {
       if (cam.id === current) opt.selected = true;
       group.appendChild(opt);
     }
-    camSelect.appendChild(group);
+    setCamera.appendChild(group);
   }
   if (current && !cameras.some(c => c.id === current)) {
     const opt = document.createElement('option');
     opt.value = current;
     opt.textContent = current;
     opt.selected = true;
-    camSelect.appendChild(opt);
+    setCamera.appendChild(opt);
   }
 }
 
-async function loadCameras() {
+function updateQuants(selected) {
+  const model = settingsModels.find(m => m.id === setModel.value);
+  const quants = (model && model.quants) || [];
+  setQuant.innerHTML = '';
+  if (!quants.length) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '—';
+    setQuant.appendChild(opt);
+    setQuant.disabled = true;
+    return;
+  }
+  for (const quant of quants) {
+    const opt = document.createElement('option');
+    opt.value = quant;
+    opt.textContent = QUANT_LABELS[quant] || quant;
+    if (quant === selected) opt.selected = true;
+    setQuant.appendChild(opt);
+  }
+  if (!selected || !quants.includes(selected)) setQuant.selectedIndex = 0;
+  setQuant.disabled = quants.length < 2;
+}
+
+function renderModels(models, current) {
+  setModel.innerHTML = '';
+  const byTask = new Map();
+  for (const model of models) {
+    if (!byTask.has(model.task)) byTask.set(model.task, []);
+    byTask.get(model.task).push(model);
+  }
+  for (const task of ['detect', 'seg', 'pose', 'obb', 'cls', 'sem', 'other']) {
+    const items = byTask.get(task);
+    if (!items || !items.length) continue;
+    const group = document.createElement('optgroup');
+    group.label = items[0].task_label || task;
+    for (const model of items) {
+      const opt = document.createElement('option');
+      opt.value = model.id;
+      opt.textContent = model.label + (model.available === false ? ' (нет файла)' : '');
+      opt.disabled = model.available === false;
+      if (current && model.id === current.id) opt.selected = true;
+      group.appendChild(opt);
+    }
+    setModel.appendChild(group);
+  }
+  updateQuants(current && current.quant);
+}
+
+function setRotation(deg) {
+  for (const btn of setRotate.querySelectorAll('button[data-deg]')) {
+    btn.classList.toggle('active', Number(btn.dataset.deg) === deg);
+  }
+}
+
+function rotationValue() {
+  const active = setRotate.querySelector('button.active');
+  return active ? Number(active.dataset.deg) : 0;
+}
+
+function currentFlip() {
+  return (setFlipH.checked ? 'h' : '') + (setFlipV.checked ? 'v' : '');
+}
+
+function setFlip(value) {
+  setFlipH.checked = value.includes('h');
+  setFlipV.checked = value.includes('v');
+}
+
+function collectSettings() {
+  return {
+    camera: setCamera.value,
+    model: setModel.value,
+    quant: setQuant.disabled ? '' : setQuant.value,
+    rotation: rotationValue(),
+    flip: currentFlip(),
+  };
+}
+
+function sameSettings(a, b) {
+  return !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
+}
+
+async function loadSettings() {
+  settingsLoaded = false;
+  settingsBusy = true;
+  setOk.disabled = true;
+  setStatus.textContent = 'загрузка…';
   try {
-    const resp = await fetch('/cameras?_=' + Date.now());
+    const resp = await fetch('/settings?_=' + Date.now());
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
-    camCurrent = data.current || '';
-    rotCurrent = Number(data.rotation) || 0;
-    updateRotLabel();
-    renderCameras(data.cameras || [], camCurrent);
-    if (!data.writable) camStatus.textContent = '.env недоступен';
-    else if (!camRestarting) camStatus.textContent = '';
+    renderCameras(data.cameras || [], data.camera || '');
+    settingsModels = data.models || [];
+    renderModels(settingsModels, data.model);
+    setRotation(Number(data.rotation) || 0);
+    setFlip(String(data.flip || ''));
+    settingsStartedAt = data.started_at;
+    settingsInitial = collectSettings();
+    settingsLoaded = true;
+    setOk.disabled = false;
+    setStatus.textContent = data.writable === false ? '.env недоступен' : '';
   } catch (e) {
-    camStatus.textContent = 'нет связи';
+    setStatus.textContent = 'нет связи: ' + e.message;
+  } finally {
+    settingsBusy = false;
   }
 }
 
-camSelect.addEventListener('change', async () => {
-  const id = camSelect.value;
-  if (id === camCurrent) return;
-  beginRestart(camStatus, 'перезапуск…');
+async function waitRestart(before) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    try {
+      const resp = await fetch('/objects?_=' + Date.now(), { cache: 'no-store' });
+      if (!resp.ok) continue;
+      const data = await resp.json();
+      if (data.started_at && data.started_at !== before) return true;
+    } catch (e) {
+      // процесс ещё не поднялся — продолжаем ждать
+    }
+  }
+  throw new Error('процесс не перезапустился');
+}
+
+async function applySettings() {
+  if (!settingsLoaded || settingsBusy) return;
+  const payload = collectSettings();
+  if (sameSettings(payload, settingsInitial)) {
+    closeSettings();
+    return;
+  }
+  settingsBusy = true;
+  setOk.disabled = true;
+  setCancel.disabled = true;
+  setStatus.textContent = 'применение…';
   try {
-    const resp = await fetch('/camera', {
+    const resp = await fetch('/settings', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id }),
+      body: JSON.stringify(payload),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok || !data.ok) {
       throw new Error(data.error || ('HTTP ' + resp.status));
     }
-    camCurrent = id;
-    camStatus.textContent = 'перезапуск…';
-  } catch (e) {
-    abortRestart(camStatus, 'ошибка: ' + e.message);
-    loadCameras();
-  }
-});
-
-async function rotateBy(delta) {
-  if (camRestarting) return;
-  const next = ((rotCurrent + delta) % 360 + 360) % 360;
-  beginRestart(rotStatus, 'перезапуск…');
-  try {
-    const resp = await fetch('/rotation', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ deg: next }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) {
-      throw new Error(data.error || ('HTTP ' + resp.status));
+    if (!data.restart) {
+      setStatus.textContent = 'без изменений';
+      closeSettings();
+      return;
     }
-    rotCurrent = data.rotation !== undefined ? data.rotation : next;
-    updateRotLabel();
-    rotStatus.textContent = 'перезапуск…';
+    setStatus.textContent = 'перезапуск…';
+    await waitRestart(settingsStartedAt);
+    location.reload();
   } catch (e) {
-    abortRestart(rotStatus, 'ошибка: ' + e.message);
-    loadCameras();
+    setStatus.textContent = 'ошибка: ' + e.message;
+    settingsBusy = false;
+    setCancel.disabled = false;
+    setOk.disabled = false;
   }
 }
 
-rotCw.addEventListener('click', () => rotateBy(90));
-rotCcw.addEventListener('click', () => rotateBy(-90));
+function openSettings() {
+  settingsModal.classList.add('open');
+  gear.classList.add('open');
+  gear.setAttribute('aria-expanded', 'true');
+  setStatus.textContent = '';
+  setCancel.disabled = false;
+  loadSettings();
+}
 
-// Периодически обновлять список (камеру могли подключить/выдернуть),
-// не мешая открытому списку.
-setInterval(() => {
-  if (!camRestarting && document.activeElement !== camSelect) loadCameras();
-}, 10000);
+function closeSettings() {
+  settingsModal.classList.remove('open');
+  gear.classList.remove('open');
+  gear.setAttribute('aria-expanded', 'false');
+  settingsBusy = false;
+  settingsLoaded = false;
+  setCancel.disabled = false;
+  setOk.disabled = true;
+}
 
-// Панели полупрозрачны по умолчанию. На десктопе их проявляет :hover и
-// :focus-within (CSS), на тач-устройствах hover нет — показываем по тапу,
-// а сворачиваем тапом мимо панели.
-const hudPanels = document.querySelectorAll('.hud-panel');
-const noHover = window.matchMedia('(hover: none)');
-hudPanels.forEach((panel) => {
-  panel.addEventListener('pointerdown', () => {
-    if (noHover.matches) panel.classList.add('expanded');
-  });
+gear.addEventListener('click', () => {
+  if (settingsModal.classList.contains('open')) closeSettings();
+  else openSettings();
 });
-document.addEventListener('pointerdown', (event) => {
-  hudPanels.forEach((panel) => {
-    if (!panel.contains(event.target)) panel.classList.remove('expanded');
-  });
-}, true);
+setCancel.addEventListener('click', closeSettings);
+setOk.addEventListener('click', applySettings);
+setModel.addEventListener('change', () => updateQuants());
+setRotate.addEventListener('click', (event) => {
+  const btn = event.target.closest('button[data-deg]');
+  if (btn) setRotation(Number(btn.dataset.deg));
+});
+settingsModal.addEventListener('click', (event) => {
+  if (event.target === settingsModal) closeSettings();
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && settingsModal.classList.contains('open')) closeSettings();
+});
 
 function fitCanvas() {
   // Вписать кадр в окно с сохранением пропорций (object-fit у canvas не работает)
@@ -319,16 +471,15 @@ async function poll() {
       fetch('/objects?_=' + Date.now()),
     ]);
     const objData = await objResp.json();
-    // Процесс перезапускался (выбор камеры через os.execv): frame_id нового
-    // процесса начинается с 1, поэтому старый lastFrameId сбрасываем, а
-    // страницу перезагружаем — так сбрасываются canvas и очередь кадров.
+    // Процесс перезапускался (настройки через os.execv): frame_id нового
+    // процесса начинается с 1, поэтому старый lastFrameId сбрасываем, иначе
+    // кадры нового процесса считались бы устаревшими.
     if (objData.started_at !== undefined) {
       if (bootStartedAt === null) {
         bootStartedAt = objData.started_at;
       } else if (objData.started_at !== bootStartedAt) {
         bootStartedAt = objData.started_at;
         lastFrameId = -1;
-        if (camRestarting) { location.reload(); return; }
       }
     }
     const frameId = parseInt(frameResp.headers.get('X-Frame-Id') || '-1', 10);
@@ -358,7 +509,7 @@ async function poll() {
       : `SVR:${serverFps.toFixed(1)} CLT:${clientFps.toFixed(1)} | ${idText} | no detections`;
     if (objData.model) document.title = `${objData.model} (${objData.quantize || 'fp16'})`;
   } catch {
-    if (camRestarting) camStatus.textContent = 'перезапуск…';
+    // Сервис перезапускается или временно недоступен — просто ждём.
   }
   setTimeout(poll, 50);
 }

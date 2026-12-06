@@ -15,23 +15,33 @@ import os
 import re
 from pathlib import Path
 
-# Ключи, которыми управляет веб-интерфейс (источник камеры). Остальные
-# настройки (.env) читает Docker Compose при создании контейнера.
-CAMERA_ENV_KEYS: tuple[str, ...] = (
+# Ключи, которыми управляет веб-интерфейс: источник камеры, ориентация
+# кадра и активная модель. Остальные настройки (.env) читает Docker Compose
+# при создании контейнера.
+LOCAL_ENV_KEYS: tuple[str, ...] = (
     'CAM_MODE',
     'CAM_SOURCE',
     'CAM_CSI_DEV',
     'CAM_USB_DEV',
     'CAM_GIGE_DEV',
     'CAM_ROTATE',
+    'CAM_FLIP',
+    'MODEL_DIR',
+    'MODEL',
+    'MODEL_QUANT',
 )
+
+# Прежнее имя — совместимость с внешними вызовами.
+CAMERA_ENV_KEYS = LOCAL_ENV_KEYS
 
 # KEY=value с сохранением отступов, пробелов вокруг '=' и перевода строки.
 _LINE_RE = re.compile(r'^(\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*)=(.*?)(\r?\n)?$')
 
 # Заголовок блока, который дописывается в конец .env при первом сохранении
-# выбора камеры (дальше ключи обновляются на месте).
-CAMERA_HEADER = '# --- Выбор камеры (веб-интерфейс) ---'
+# настроек из веб-интерфейса (дальше ключи обновляются на месте).
+WEB_HEADER = '# --- Настройки веб-интерфейса ---'
+# Старый заголовок (до выбора модели) — не дублируем блок в уже созданных .env.
+_LEGACY_HEADERS = ('# --- Выбор камеры (веб-интерфейс) ---',)
 
 # Минимальная длина значения в кавычках ("x" / 'x') — для снятия кавычек.
 _MIN_QUOTED = 2
@@ -68,20 +78,25 @@ def read_env(path: Path | None = None) -> dict[str, str]:
     return values
 
 
-def apply_camera_env(path: Path | None = None) -> dict[str, str]:
-    """Перенести выбор камеры из `.env` в окружение процесса.
+def apply_local_env(path: Path | None = None) -> dict[str, str]:
+    """Перенести выбор из `.env` в окружение процесса.
 
-    Выбор из веб-интерфейса — источник истины для камеры: окружение
-    контейнера не меняется при `docker restart`/перезапуске процесса, а
-    `.env` читается при каждом старте. Применяются только ключи источника.
+    Выбор из веб-интерфейса (камера, ориентация, модель) — источник истины:
+    окружение контейнера не меняется при `docker restart`/перезапуске
+    процесса, а `.env` читается при каждом старте. Применяются только ключи,
+    которыми управляет веб-интерфейс.
     """
     values = read_env(path)
     applied: dict[str, str] = {}
-    for key in CAMERA_ENV_KEYS:
+    for key in LOCAL_ENV_KEYS:
         if key in values:
             os.environ[key] = values[key]
             applied[key] = values[key]
     return applied
+
+
+# Прежнее имя — совместимость с внешними вызовами.
+apply_camera_env = apply_local_env
 
 
 def update_env(  # noqa: C901 — разбор и правка файла построчно
@@ -125,8 +140,8 @@ def update_env(  # noqa: C901 — разбор и правка файла пос
     if missing:
         if lines and not lines[-1].endswith(('\n', '\r')):
             lines.append('\n')
-        if CAMERA_HEADER not in text:
-            lines.append(f'\n{CAMERA_HEADER}\n')
+        if not any(h in text for h in (WEB_HEADER, *_LEGACY_HEADERS)):
+            lines.append(f'\n{WEB_HEADER}\n')
         lines.extend(f'{key}={updates[key]}\n' for key in missing)
 
     with target.open('w', encoding='utf-8', newline='') as fh:
