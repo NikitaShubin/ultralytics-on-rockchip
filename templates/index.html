@@ -14,41 +14,64 @@ canvas { display: block; }
   font: 13px/1.4 monospace; pointer-events: none;
   text-shadow: 0 0 4px #000;
 }
-#cam-panel {
-  position: fixed; top: 8px; right: 8px; z-index: 10;
+#cam-panel, #rot-panel {
+  position: fixed; top: 8px; z-index: 10;
   display: flex; align-items: center; gap: 6px;
   padding: 4px 6px; border: 1px solid #0f0; border-radius: 4px;
   background: rgba(0, 0, 0, .62); color: #0f0;
   font: 12px/1.4 monospace;
   box-shadow: 0 0 6px rgba(0, 255, 0, .25);
-  /* Полупрозрачна, чтобы не закрывать кадр; проявляется по наведению,
+  /* Полупрозрачны, чтобы не закрывать кадр; проявляются по наведению,
      фокусу (клик/тап) или классу .expanded на тач-устройствах. */
   opacity: .38;
   transition: opacity .15s ease;
 }
+#cam-panel { left: 8px; max-width: calc(100vw - 136px); }
+#rot-panel { right: 8px; }
 #cam-panel:hover,
+#rot-panel:hover,
 #cam-panel:focus-within,
-#cam-panel.expanded {
+#rot-panel:focus-within,
+#cam-panel.expanded,
+#rot-panel.expanded {
   opacity: 1;
 }
 @media (prefers-reduced-motion: reduce) {
-  #cam-panel { transition: none; }
+  #cam-panel, #rot-panel { transition: none; }
 }
 #cam-panel select {
-  max-width: 62vw; padding: 2px 4px;
+  max-width: 62vw; min-width: 0; padding: 2px 4px;
   background: #111; color: #0f0; border: 1px solid #0f0;
   border-radius: 3px; font: inherit;
 }
 #cam-panel select:disabled { opacity: .6; }
-#cam-status { color: #ff0; white-space: nowrap; }
+#rot-panel button {
+  min-width: 26px; height: 22px; padding: 0 5px;
+  background: #111; color: #0f0; border: 1px solid #0f0;
+  border-radius: 3px; font: 15px/1 monospace; cursor: pointer;
+}
+#rot-panel button:disabled { opacity: .5; cursor: default; }
+#rot-value { min-width: 4ch; text-align: center; }
+#cam-status, #rot-status {
+  color: #ff0; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 40vw;
+}
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div id="info"></div>
-<div id="cam-panel" title="Источник изображения">
+<div id="cam-panel" class="hud-panel" title="Источник изображения">
   <select id="cam-select" aria-label="Камера"></select>
   <span id="cam-status"></span>
+</div>
+<div id="rot-panel" class="hud-panel" title="Поворот кадра (кратно 90°)">
+  <button id="rot-ccw" type="button" title="Против часовой стрелки"
+          aria-label="Повернуть против часовой стрелки">⟲</button>
+  <span id="rot-value">0°</span>
+  <button id="rot-cw" type="button" title="По часовой стрелке"
+          aria-label="Повернуть по часовой стрелке">⟳</button>
+  <span id="rot-status"></span>
 </div>
 <script>
 const COCO_SKELETON = [
@@ -109,6 +132,45 @@ let camCurrent = '';
 let bootStartedAt = null;
 let camRestarting = false;
 
+// --- Поворот кадра (CAM_ROTATE в .env, применяется после перезапуска) ---
+const rotValue = document.getElementById('rot-value');
+const rotStatus = document.getElementById('rot-status');
+const rotCw = document.getElementById('rot-cw');
+const rotCcw = document.getElementById('rot-ccw');
+let rotCurrent = 0;
+
+function updateRotLabel() {
+  rotValue.textContent = `${rotCurrent}°`;
+}
+
+function setRotEnabled(enabled) {
+  rotCw.disabled = !enabled;
+  rotCcw.disabled = !enabled;
+}
+
+function beginRestart(statusEl, text) {
+  camRestarting = true;
+  camSelect.disabled = true;
+  setRotEnabled(false);
+  statusEl.textContent = text;
+  // Страховка: если процесс не поднялся, вернуть управление через 30 с.
+  setTimeout(() => {
+    if (!camRestarting) return;
+    camRestarting = false;
+    camSelect.disabled = false;
+    setRotEnabled(true);
+    camStatus.textContent = 'нет ответа — обновите страницу';
+    rotStatus.textContent = '';
+  }, 30000);
+}
+
+function abortRestart(statusEl, text) {
+  camRestarting = false;
+  camSelect.disabled = false;
+  setRotEnabled(true);
+  statusEl.textContent = text;
+}
+
 const CAM_GROUPS = {
   auto: 'Источник',
   csi: 'MIPI CSI',
@@ -155,6 +217,8 @@ async function loadCameras() {
     if (!resp.ok) throw new Error('HTTP ' + resp.status);
     const data = await resp.json();
     camCurrent = data.current || '';
+    rotCurrent = Number(data.rotation) || 0;
+    updateRotLabel();
     renderCameras(data.cameras || [], camCurrent);
     if (!data.writable) camStatus.textContent = '.env недоступен';
     else if (!camRestarting) camStatus.textContent = '';
@@ -166,9 +230,7 @@ async function loadCameras() {
 camSelect.addEventListener('change', async () => {
   const id = camSelect.value;
   if (id === camCurrent) return;
-  camSelect.disabled = true;
-  camStatus.textContent = 'перезапуск…';
-  camRestarting = true;
+  beginRestart(camStatus, 'перезапуск…');
   try {
     const resp = await fetch('/camera', {
       method: 'POST',
@@ -181,20 +243,37 @@ camSelect.addEventListener('change', async () => {
     }
     camCurrent = id;
     camStatus.textContent = 'перезапуск…';
-    // Страховка: если процесс не поднялся, вернуть управление через 30 с.
-    setTimeout(() => {
-      if (!camRestarting) return;
-      camRestarting = false;
-      camSelect.disabled = false;
-      camStatus.textContent = 'нет ответа — обновите страницу';
-    }, 30000);
   } catch (e) {
-    camStatus.textContent = 'ошибка: ' + e.message;
-    camSelect.disabled = false;
-    camRestarting = false;
+    abortRestart(camStatus, 'ошибка: ' + e.message);
     loadCameras();
   }
 });
+
+async function rotateBy(delta) {
+  if (camRestarting) return;
+  const next = ((rotCurrent + delta) % 360 + 360) % 360;
+  beginRestart(rotStatus, 'перезапуск…');
+  try {
+    const resp = await fetch('/rotation', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deg: next }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) {
+      throw new Error(data.error || ('HTTP ' + resp.status));
+    }
+    rotCurrent = data.rotation !== undefined ? data.rotation : next;
+    updateRotLabel();
+    rotStatus.textContent = 'перезапуск…';
+  } catch (e) {
+    abortRestart(rotStatus, 'ошибка: ' + e.message);
+    loadCameras();
+  }
+}
+
+rotCw.addEventListener('click', () => rotateBy(90));
+rotCcw.addEventListener('click', () => rotateBy(-90));
 
 // Периодически обновлять список (камеру могли подключить/выдернуть),
 // не мешая открытому списку.
@@ -202,16 +281,20 @@ setInterval(() => {
   if (!camRestarting && document.activeElement !== camSelect) loadCameras();
 }, 10000);
 
-// Панель полупрозрачна по умолчанию. На десктопе её проявляет :hover и
+// Панели полупрозрачны по умолчанию. На десктопе их проявляет :hover и
 // :focus-within (CSS), на тач-устройствах hover нет — показываем по тапу,
 // а сворачиваем тапом мимо панели.
-const camPanel = document.getElementById('cam-panel');
+const hudPanels = document.querySelectorAll('.hud-panel');
 const noHover = window.matchMedia('(hover: none)');
-camPanel.addEventListener('pointerdown', () => {
-  if (noHover.matches) camPanel.classList.add('expanded');
+hudPanels.forEach((panel) => {
+  panel.addEventListener('pointerdown', () => {
+    if (noHover.matches) panel.classList.add('expanded');
+  });
 });
 document.addEventListener('pointerdown', (event) => {
-  if (!camPanel.contains(event.target)) camPanel.classList.remove('expanded');
+  hudPanels.forEach((panel) => {
+    if (!panel.contains(event.target)) panel.classList.remove('expanded');
+  });
 }, true);
 
 function fitCanvas() {

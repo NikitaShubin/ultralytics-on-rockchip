@@ -38,6 +38,19 @@ class CameraMode(StrEnum):
     IP = 'ip'
 
 
+# Допустимые повороты кадра (CAM_ROTATE): кратные 90°.
+CAM_ROTATE_VALUES: tuple[int, ...] = (0, 90, 180, 270)
+
+
+def _normalize_rotate(raw: str) -> int:
+    """Привести CAM_ROTATE к 0/90/180/270 (мусор и прочее → 0)."""
+    try:
+        value = int(raw) % 360
+    except (TypeError, ValueError):
+        return 0
+    return value if value in CAM_ROTATE_VALUES else 0
+
+
 class MaskFormat(StrEnum):
     NONE = 'none'
     CONTOUR = 'contour'
@@ -92,6 +105,10 @@ class Config:
         # CAM_GIGE_DEV: GigE Vision камера (Ethernet) — серийный номер, IP
         # или имя устройства из pypylon; пусто = первая найденная.
         self.cam_gige_dev: str = os.environ.get('CAM_GIGE_DEV', '')
+        # CAM_ROTATE: поворот кадра перед инференсом, кратный 90° (0/90/180/270).
+        # Нужен, когда камера закреплена вертикально или вверх ногами: НС
+        # обучалась на нормальной ориентации и на перевёрнутом кадре косячит.
+        self.cam_rotate: int = _normalize_rotate(os.environ.get('CAM_ROTATE', '0'))
         # Трекинг (по умолчанию выключен — деплой работает без него):
         # TRACKER=on|off; TRACKER_CMC — компенсация движения камеры sof|off;
         # TRACKER_REID — нейро-ReID (osnet, RKNN/ONNX), Фаза 2: off now.
@@ -184,6 +201,13 @@ class Config:
             help='GigE (Ethernet) камера: серийный номер, IP или имя',
         )
         parser.add_argument(
+            '--cam-rotate',
+            type=int,
+            choices=CAM_ROTATE_VALUES,
+            default=cfg.cam_rotate,
+            help='поворот кадра перед инференсом: 0/90/180/270',
+        )
+        parser.add_argument(
             '--tracker',
             choices=['off', 'on'],
             default=cfg.tracker,
@@ -219,6 +243,7 @@ class Config:
         cfg.cam_csi_dev = args.cam_csi_dev
         cfg.cam_usb_dev = args.cam_usb_dev
         cfg.cam_gige_dev = args.cam_gige_dev
+        cfg.cam_rotate = args.cam_rotate
         cfg.tracker = args.tracker
         cfg.tracker_cmc = args.tracker_cmc
         cfg.model_dir = args.model_dir

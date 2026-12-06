@@ -42,6 +42,9 @@ _CHOICE_RE = re.compile(r'^(auto|csi|usb|gige|file)(?::(.+))?$')
 # Значение попадает в .env: запрещаем переводы строк и управляющие символы.
 _SAFE_VALUE_RE = re.compile(r'^[A-Za-z0-9._:/+\-]+$')
 
+# Допустимые повороты кадра (CAM_ROTATE).
+ROTATIONS: tuple[int, ...] = (0, 90, 180, 270)
+
 
 def _video_nodes() -> list[str]:
     """Узлы /dev/videoN в числовом порядке (video2 раньше video10)."""
@@ -354,6 +357,17 @@ def choice_to_env(kind: str, value: str) -> dict[str, str]:
 def apply_choice(kind: str, value: str) -> dict[str, str]:
     """Сохранить выбор в .env и в текущее окружение процесса."""
     updates = choice_to_env(kind, value)
+    update_env(updates)
+    os.environ.update(updates)
+    return updates
+
+
+def save_rotation(deg: int) -> dict[str, str]:
+    """Сохранить поворот кадра (CAM_ROTATE) в .env и окружение процесса."""
+    if deg not in ROTATIONS:
+        msg = f'угол должен быть кратен 90°: {deg}'
+        raise ValueError(msg)
+    updates = {'CAM_ROTATE': str(deg)}
     update_env(updates)
     os.environ.update(updates)
     return updates

@@ -219,15 +219,18 @@ def create_app(
             'stale': stale,
             'started_at': PROCESS_START,
             'source': loop.source_name if loop is not None else '',
+            'rotation': loop.rotation if loop is not None else config.cam_rotate,
         }
 
     @app.route('/cameras')
     def cameras() -> dict:
         """Все обнаруженные камеры + текущий выбор (для выпадающего списка)."""
-        return camera_control.list_cameras(
+        data = camera_control.list_cameras(
             config,
             active_source=loop.source_name if loop is not None else '',
         )
+        data['rotation'] = loop.rotation if loop is not None else config.cam_rotate
+        return data
 
     @app.route('/camera', methods=['POST'])
     def set_camera() -> dict | tuple[dict, int]:
@@ -250,6 +253,34 @@ def create_app(
         log.info('выбор камеры: %s (записано в .env: %s)', choice, updates)
         camera_control.schedule_restart()
         return {'ok': True, 'restart': True, 'env': updates}
+
+    @app.route('/rotation', methods=['POST'])
+    def set_rotation() -> dict | tuple[dict, int]:
+        """Сохранить поворот кадра в .env и перезапустить процесс."""
+        payload = request.get_json(silent=True) or request.form
+        raw = payload.get('deg', payload.get('rotation'))
+        try:
+            deg = int(raw) % 360
+        except (TypeError, ValueError):
+            return {'ok': False, 'error': 'угол должен быть целым числом'}, 400
+        if deg not in camera_control.ROTATIONS:
+            return {'ok': False, 'error': 'угол должен быть кратен 90°'}, 400
+        try:
+            updates = camera_control.save_rotation(deg)
+        except OSError as exc:
+            log.exception('не удалось сохранить поворот кадра')
+            return {
+                'ok': False,
+                'error': f'не удалось записать {camera_control.env_file_path()}: {exc}',
+            }, 500
+        log.info('поворот кадра: %d° (записано в .env: %s)', deg, updates)
+        camera_control.schedule_restart()
+        return {
+            'ok': True,
+            'restart': True,
+            'rotation': deg,
+            'env': updates,
+        }
 
     @app.route('/reload')
     def reload_pipeline() -> tuple[str, int]:

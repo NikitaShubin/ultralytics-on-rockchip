@@ -23,6 +23,7 @@ CAMERA_ENV_KEYS: tuple[str, ...] = (
     'CAM_CSI_DEV',
     'CAM_USB_DEV',
     'CAM_GIGE_DEV',
+    'CAM_ROTATE',
 )
 
 # KEY=value с сохранением отступов, пробелов вокруг '=' и перевода строки.

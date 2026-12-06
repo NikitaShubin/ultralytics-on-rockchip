@@ -22,6 +22,13 @@ from tracker import Tracker
 # Порог детекции "из коробки" (CONF_THRESH постпроцесса из конвертера).
 DETECT_DEFAULT_CONF = 0.25
 
+# Повороты кадра (CAM_ROTATE) -> операция OpenCV.
+_ROTATE_OPS = {
+    90: cv2.ROTATE_90_CLOCKWISE,
+    180: cv2.ROTATE_180,
+    270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+}
+
 if TYPE_CHECKING:
     from config import Config
     from pipeline import Pipeline
@@ -47,6 +54,9 @@ class VideoLoop:
     _trk_err_count: int = 0
     _tracker: Tracker | None = None
     _track_sig: tuple | None = None
+    # Поворот кадра перед инференсом (CAM_ROTATE: 0/90/180/270). Камеру
+    # могли закрепить вертикально/вверх ногами — НС на таком кадре косячит.
+    _rotation: int = 0
     # ByteTrack-понижение порога детекции (TRACKER_CONF): постпроцесс
     # отдаёт детекции от _tracking_conf; unmatched ниже TRACK_HIGH скрыты.
     _tracking_conf: float = 0.0
@@ -57,6 +67,9 @@ class VideoLoop:
 
     async def run(self) -> None:
         """Главный цикл: открыть камеру, захватить, обработать, уведомить."""
+        self._rotation = self.config.cam_rotate
+        if self._rotation:
+            log.info('поворот кадра: %d° (CAM_ROTATE, до инференса)', self._rotation)
         self._cam = CameraManager(
             cam_mode=self.config.cam_mode.value,
             width=self.config.cam_width,
@@ -113,6 +126,9 @@ class VideoLoop:
                 continue
             capture_ts = time.monotonic()
             self._frame_id += 1
+            # Поворот до инференса: детектор, постпроцесс, трекер и UI
+            # работают уже в «правильной» ориентации (координаты совпадают).
+            frame = self._rotate_frame(frame)
             process_start = time.monotonic()
             try:
                 self._ensure_conf()
@@ -149,6 +165,11 @@ class VideoLoop:
             for cb in self.consumers:
                 cb(det_frame)
             await asyncio.sleep(0)
+
+    def _rotate_frame(self, frame: np.ndarray) -> np.ndarray:
+        """Повернуть кадр на CAM_ROTATE (0/90/180/270) перед инференсом."""
+        op = _ROTATE_OPS.get(self._rotation)
+        return cv2.rotate(frame, op) if op is not None else frame
 
     def _update_tracks(self, objects: list, frame: 'cv2.MatLike | np.ndarray') -> None:
         """Ассоциация треков с текущими объектами (если TRACKER=on).
@@ -230,6 +251,11 @@ class VideoLoop:
     def source_name(self) -> str:
         """Имя активного источника изображения (для UI и диагностики)."""
         return self._cam.name if self._cam is not None else ''
+
+    @property
+    def rotation(self) -> int:
+        """Текущий поворот кадра в градусах (0/90/180/270)."""
+        return self._rotation
 
     def stop(self) -> None:
         """Сигнал на остановку цикла."""
