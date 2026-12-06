@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Стресс-тест Orange Pi 3B (RK3588S): CPU + NPU + RAM + температура.
+"""Стресс-тест Orange Pi 5 Pro (RK3588S): CPU + NPU + RAM + температура.
 
 Использование:
     python3 stress_test.py                     # все компоненты, 5 минут
@@ -523,7 +523,7 @@ def read_npu_load() -> str | None:
 # ─── main ─────────────────────────────────────────────────────────────────
 
 def main():
-    parser = argparse.ArgumentParser(description='Стресс-тест Orange Pi 3B (RK3588S)')
+    parser = argparse.ArgumentParser(description='Стресс-тест Orange Pi 5 Pro (RK3588S)')
     parser.add_argument('--duration', type=int, default=300,
                         help='Длительность в секундах (по умолчанию: 300)')
     parser.add_argument('--cpu-only', action='store_true',

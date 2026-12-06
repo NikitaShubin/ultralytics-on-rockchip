@@ -40,7 +40,7 @@ YOLO-labels (detect/seg/pose) для эталонного ultralytics `.val()` �
 ### Точка входа
 Единая точка входа — корневой `Makefile`: `make bench` (полный прогон всех моделей + отчёт),
 `make bench-pilot`, `make bench-model M=yolo26n`, `make report` (пересборка отчёта из результатов).
-`run.sh`/`run_nano.sh`/`benchmark/bench.sh` УДАЛЕНЫ. `benchmark.py` без параметров = полный прогон
+`run.sh`/`run_nano.sh`/`benchmark/bench.sh` УДАЛЕНЫ. `benchmark/benchmark.py` без параметров = полный прогон
 (convert+validate+bench+eval) с автогенерацией отчёта; флаги (`--phase/--model/--quantize/--pilot/
 --force/--report-dir/--skip-report`) — только ограничения. `--report-dir` обязан быть ВНУТРИ
 `benchmark/results/` (в контейнер монтируется только results, run_report сам транслирует путь).
@@ -52,9 +52,9 @@ YOLO-labels (detect/seg/pose) для эталонного ultralytics `.val()` �
 yolo26n (все 6 задач), yolo12n (detect) и всей линейки real-time моделей — все три колонки совпадают.
 RKNN-деплой (fp16/int8/int8-calib) работает и используется (веб-выбор точности, `deploy.sh --int8`).
 Пайплайн и постпроцесс — часть проекта; постпроцесс обязан использоваться в конверторе
-(шаблоны `convert/templates/`). Краткая справка по эквивалентности и проверке
-генерации постпроцесса — в `PLAN.md` (закрыт 2026-12-06, открытых задач нет);
-текущее состояние — этот файл (`AGENTS.md`).
+(шаблоны `convert/templates/`). Открытых задач по плану эквивалентности нет: регрессия
+генерации постпроцесса покрывается фазами eval/3-way, исходный `PLAN.md` закрыт и удалён
+(2026-12-06, история в git). Текущее состояние — этот файл (`AGENTS.md`).
 
 ### Инфраструктура
 - **convert-образ = НАДСТРОЙКА над percept-percept:latest (2026-08-09)**: `convert/Dockerfile` теперь
@@ -142,7 +142,7 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
   камера получает 480 Мбит/с и весь набор форматов до 1920×1080). Сервис подхватывает переподключение сам
   (watchdog по inode в camera_source). `USBDEVFS_RESET` (ioctl 0x5514 через docker --privileged)
   восстанавливает камеру, но остаётся на full-speed.
-- **System freezes under sustained CPU load** (even 2 containers) due to 8GB RAM exhaustion + thermal throttling. Workaround: run 1 container at a time with `--memory=4g` or for eval use `--limit 500`.
+- **System freezes under sustained CPU load** (even 2 containers) due to 8GB RAM exhaustion + thermal throttling. Workaround: run 1 container at a time (`mem_limit: 5.5g` в `convert/docker-compose.yml`) or for eval use `--limit 500`.
 - **YOLO26 export — end2end по умолчанию**: ультралайтс 8.4.105 экспортирует yolo26 в ONNX с NMS в графе (выход `[1,300,6]`), НЕ raw. `.val()` умеет оба формата: `DetectionPredictor.postprocess` → `non_max_suppression(..., end2end=model.end2end)`. Для честного сравнения (как yolo11) std ONNX экспортируется с `end2end=False` → raw (`benchmark/export_std_onnx.py:58`).
 - **YOLO26 — НЕТ DFL**: box = 4 канала (ltrb-отступы) напрямую; `reg_max=1` → `NO_DFL=True` в шаблонах. RK-opt per-stride: тройка [box(4), cls(C, sigmoid), sm(1)] × nl; seg добавляет coeff(32)+proto(160); sem = один выход (см. ниже).
 - **yolo26 RK-opt выходы**: detect [1,4]+[1,C]+[1,1] per stride; pose [1,4]+[1,1]+[1,51] (nc=1 person); seg [1,4]+[1,C]+[1,32] ×3 + proto[1,32,160,160]; obb [1,4]+[1,C]+[1,1] (angle в box, GRID [128,64,32], 1024); cls [1,1000] на 224; sem [1,19,1024,1024] (logits) для RK-opt, std sem = argmax-карта [1,1024,1024] (bake_argmax в SemanticSegment). semantic_postprocess обрабатывает ОБА формата (ndim==3 → argmax по каналу; ndim==2 → карта как есть).
@@ -256,9 +256,10 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
   (`model_is_complete(result, phases, quantize)` + `_eval_done`/`_bench_done`/`_validate_done`/`missing_parts`),
   `recompute_status(results, quantize)` пересчитывает status всех записей, `sys.exit(1)` при FAILURES
   или незавершённых фазах, `processed`-список в `[ИТОГ]`, сценарный resume bench (для onnx-сценария
-  ждём только cpu-fps). `run_nano.sh` → `exit 1` при FAILED>0. `convert.py:_calib_img_dir` принимает
+  ждём только cpu-fps). Код возврата `exit 1` при FAILED>0 (раньше это делал `run_nano.sh`, удалён).
+  `convert.py:_calib_img_dir` принимает
   jpg/jpeg/png/bmp (sem int8), `setup_datasets.py` curl `-sS`. run_fps переехал в convert-контейнер
-  (cls/obb bench теперь работают: yolo26n-cls CPU_fps=24.73 вместо -1). Лимит памяти — `mem_limit: 4g`
+  (cls/obb bench теперь работают: yolo26n-cls CPU_fps=24.73 вместо -1). Лимит памяти — `mem_limit: 5.5g`
   в convert/docker-compose.yml (НЕ `docker compose run --memory=4g` — такого флага нет!); eval/bench
   перезапуск — флаг `--force` в benchmark.py (обходит BOTH скипов: верхний `model_is_complete`
   и пофайловые done_keys). **Почему 5.5g, а не 4g**: при conf=0.001 fp16/pose/seg на 5000 кадров
@@ -281,10 +282,9 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
 - **Базлайны (старый код, --limit 300 onnx)**: yolo26n det map50=0.6476/inmem 0.6395; seg map50=0.3757/
   inmem_seg 0.6092; pose map50=0.8145/inmem 0.6244/inmem_pose 0.4919. Файлы `/tmp/base_*.json` + скрипт
   `/tmp/cmp_eval.py` (исключает телеметрию). Новый код MATCH по всем трём.
-- **Ещё не сделано (на 2026-08-14 вечер)**: eval для yolo26n-seg (все 4, пустые {} в results.json), pose
-  (fp16/int8/int8-calib), obb (fp16/int8 + fps через convert), cls (np-варианты после фикса + fps npu),
-  sem (int8-calib конвертация + eval/fps int8). Ночной прогон — `bash /tmp/phase5.sh` в tmux-сессии `eval`,
-  лог `/tmp/phase5_all.log`.
+- **Эти пункты ВЫПОЛНЕНЫ (проверено 2026-12-06)**: eval для yolo26n-seg, pose (fp16/int8/int8-calib),
+  obb, cls и sem заполнен в `benchmark/results/results.json` — eval есть у 111 из 111 моделей,
+  ошибок нет. Ночной прогон вёл `/tmp/phase5.sh` (утрачен при перезагрузке, больше не нужен).
 
 ### Трекинг объектов (2026-10-24, Фаза 1)
 - **`tracker.py` — свой трекер** (boxmot НЕ используется — только референс; AGPL снимается):
@@ -723,7 +723,7 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
   процесс через `os.execv`: PID 1 жив, контейнер не пересоздаётся, камера/NPU/потоки инициализируются
   заново, `Config` перечитывает `.env`. Задержка `PERCEPT_RESTART_DELAY` (0.8 с), чтобы HTTP-ответ
   успел уйти; `PERCEPT_ENTRY` переопределяет точку входа. Неизвестный/недоступный id → 400.
-- **`.env` — источник истины для выбора камеры**: `env_file.apply_camera_env()` вызывается в начале
+- **`.env` — источник истины для выбора камеры**: `env_file.apply_local_env()` вызывается в начале
   `Config.__init__` и перекрывает env контейнера (иначе `docker restart`/execv сохраняет старый
   `CAM_MODE`). Файл правится НА МЕСТЕ (bind-mount: `os.replace` даёт EBUSY), комментарии сохраняются,
   недостающие ключи дописываются блоком `# --- Выбор камеры (веб-интерфейс) ---`.
@@ -842,8 +842,8 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
   (убран несуществующий RTSP/WebRTC/GStreamer, добавлены `camera_control`/`model_control`/
   `env_file`/`tracker`/`reid`/`tools`); `tools/dtbo/README.md` — сборка/установка через
   `make csi-*`, таблица i2c/GPIO/media/узлов, грабли (полное выключение, не делать unbind);
-  `PLAN.md` очищен до краткой справки и закрыт (2026-12-06): открытых задач нет,
-  регрессия генерации постпроцесса покрывается фазами eval/3-way (RKNN int8 работает,
+  `PLAN.md` закрыт и удалён (2026-12-06): открытых задач нет, регрессия генерации
+  постпроцесса покрывается фазами eval/3-way на всех 111 моделях (RKNN int8 работает,
   аномалия RK-opt снята, `cache/yolo11n/yolo11n.onnx` восстановлен — 9 выходов).
 
 ### Next Move
@@ -861,8 +861,6 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
 выполнены, а generated-постпроцесс проверяется фазами eval/3-way на всех 111 моделях.
 
 ### Relevant Files
-- `PLAN.md` — краткая справка по эквивалентности (закрыт 2026-12-06; открытых
-  задач нет, текущее состояние — этот файл, `AGENTS.md`)
 - `tools/csi_cameras.py` — MIPI CSI IMX415: status/enable/check/probe (`make csi-*`);
   `tools/dtbo/` — исходники оверлеев + README (сборка `make csi-dtbo`)
 - `camera_control.py` — список камер для вебморды (`/cameras`), разбор/валидация выбора,

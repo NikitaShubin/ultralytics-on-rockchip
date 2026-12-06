@@ -103,8 +103,8 @@ rknn_server &
 После этого можно переключать уже сконвертированные модели без повторной конвертации:
 
 ```bash
-# Переключить на другую модель
-curl "http://localhost:5000/reload?model=yolo11n"
+# Переключить на модель, которая уже лежит в model/ (без перезаписи .env)
+curl "http://localhost:5000/reload?model=$(cat model/model_name.txt)"
 
 # Конвертировать + запустить новую модель
 ./deploy.sh yolo26n-seg
@@ -112,6 +112,9 @@ curl "http://localhost:5000/reload?model=yolo11n"
 # Просто перезапустить сервис (без конвертации)
 ./start.sh
 ```
+
+Модели из `cache/` и точность (`fp16`/`int8`/`int8-calib`) выбираются в меню **⚙**
+(пишется в `.env`, переживает `docker restart`).
 
 Просмотр: `http://<host>:5000/`
 Тестовая страница: `http://<host>:5000/test`
@@ -310,14 +313,13 @@ MODEL_QUANT=int8                   # fp16 | int8 | int8-calib (пусто = mode
 ```bash
 curl "http://localhost:5000/reload?model=yolo26n-sem&backend=cpu"
 curl "http://localhost:5000/reload?model=yolo11n-pose"
-curl "http://localhost:5000/reload?model=yolo11n-pose&rknn_suffix=_int8"
 ```
 
 - `?model=` ищет `<name>.rknn`, `<name>.onnx`, `<name>_postprocess.py` в `model/`
 - `?backend=cpu` — форсировать ONNX CPU (если RKNN не нужен)
-- `?rknn_suffix=_int8` — выбрать INT8 RKNN модель (`_int8`, `_int8-calib`, `_fp16` — суффикс файла в `model/`)
-- `?rknn_suffix=` — пустое значение, использовать модель без суффикса
-- Без параметров — загружает `model.rknn` / `model.onnx`
+- Без параметров — перезагружает текущую модель из `model/`
+- Выбор точности (`MODEL_QUANT`, суффикс `_fp16`/`_int8`/`_int8-calib`) — через меню **⚙**
+  или `deploy.sh`; параметра `rknn_suffix` у `/reload` нет
 
 Полный набор настроек (камера + модель + поворот + отражение) отдаёт `GET /settings`,
 принимает `POST /settings` — один перезапуск на все изменения.
@@ -649,7 +651,7 @@ datasets/                    # Датасеты (скачиваются on-deman
 | `TEST_MODE` | `1` | Тестовая страница (файловый ввод) |
 | `JPEG_QUALITY` | `85` | Качество JPEG (1–100) |
 | `LOG_LEVEL` | `INFO` | Уровень логирования |
-| `MASK_FORMAT` | `contour` | Формат масок (`contour`/`polygon`) |
+| `MASK_FORMAT` | `contour` | Формат масок в API: `contour` (полигоны), `base64` (маска), `none` |
 
 **Камера**
 
@@ -886,4 +888,7 @@ sudo reboot
 
 ### Удалённые файлы
 - `run.sh`, `run_nano.sh`, `benchmark/bench.sh` — заменены корневым `Makefile` (`make bench` и др.)
-- `model/yolo11n_postprocess.py` — root-owned, требует sudo для правки
+
+### Примечания
+- `model/` и `cache/` созданы внутри контейнера — файлы принадлежат root; для правки
+  (например, `model/postprocess.py`) нужен `sudo` или `docker compose run`.
