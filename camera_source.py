@@ -468,7 +468,12 @@ _IMX415_CHIP_ID_REG = 0x311A
 # До старта потока драйвер видит 0xE0, после применения mode-таблицы — 0xE7.
 _IMX415_CHIP_IDS = (0xE0, 0xE7)
 _IMX_REG_VTS = 0x3024   # 24-bit LE: длина кадра в строках
+_IMX_REG_SHR0 = 0x3050  # 24-bit LE: начало выдержки; выдержка = VTS - SHR0
 _IMX_REG_GAIN = 0x3090  # 16-bit LE: аналоговое усиление, 0.3 дБ на шаг
+# Пределы выдержки в строках: SHR0 не может быть меньше 8 (выдержка не длиннее
+# VTS-8), при выдержке меньше ~16 строк сенсор перестаёт отдавать кадр.
+_CSI_EXP_GAP = 8
+_CSI_EXP_MIN = 16
 _CSI_GAIN_MAX = 240     # 0xF0: ~72 дБ
 _CSI_VTS_MIN = 2250
 _CSI_VTS_MAX = 9000
@@ -803,8 +808,9 @@ class CsiRawCamera(CameraSource):
 
     Узлы rkcif отдают немасштабируемый поток в нативном разрешении сенсора
     (3840x2160), поэтому кадр уменьшается программно. Авто-экспозиция правит
-    регистры сенсора: сначала усиление, при его насыщении — длину кадра (VTS),
-    то есть выдержку.
+    регистры сенсора тремя ступенями: усиление (0.3 дБ на шаг), затем выдержку
+    (SHR0; выдержка = VTS - SHR0) и только потом длину кадра (VTS, снижает fps).
+    В ярком свете порядок обратный: усиление до нуля, потом выдержка.
     """
 
     def __init__(
@@ -825,6 +831,8 @@ class CsiRawCamera(CameraSource):
         self._vts_max = _CSI_VTS_MAX
         self._vts = self._vts_min
         self._gain = 0
+        # Текущая выдержка в строках (0 = ещё не читали из SHR0).
+        self._exposure = 0
         self._raw: _CsiRawDevice | None = None
         self._i2c: _CsiI2C | None = None
         self._bayer_code = 0
@@ -834,6 +842,7 @@ class CsiRawCamera(CameraSource):
         self._running = False
         self._thread: threading.Thread | None = None
         self._ae_count = 0
+        self._ae_hold = 0
         self._errors = 0
         self._frame_id = 0
         self._last_read_id = 0
@@ -895,6 +904,9 @@ class CsiRawCamera(CameraSource):
                     self._set_gain(self.fixed_gain)
                 else:
                     self._set_vts(self._vts)
+                    # Драйвер ставит SHR0=8, т.е. максимальную выдержку кадра;
+                    # дальше выдержкой управляет AE (регистр SHR0).
+                    self._read_exposure()
             else:
                 log.warning('CSI: регистры сенсора недоступны — экспозиция по умолчанию')
             self._running = True
@@ -933,11 +945,40 @@ class CsiRawCamera(CameraSource):
         vts = max(self._vts_min, min(self._vts_max, int(vts)))
         if self._i2c is None:
             return
+        # Если выдержка была на пределе кадра (SHR0=8), после смены VTS она
+        # снова должна стать максимальной — иначе укорочение кадра «съест»
+        # экспозицию, а светлее от этого не станет.
+        at_max = bool(self._exposure) and self._exposure >= self._vts - _CSI_EXP_GAP
         try:
             self._i2c.write(_IMX_REG_VTS, vts.to_bytes(3, 'little'))
             self._vts = vts
+            if self._exposure:
+                self._set_exposure(vts - _CSI_EXP_GAP if at_max else self._exposure)
         except OSError as e:
             log.debug('CSI: запись VTS не удалась: %s', e)
+
+    def _set_exposure(self, lines: int) -> None:
+        """Выдержка в строках: SHR0 = VTS - выдержка (больше строк — светлее)."""
+        if self._i2c is None:
+            return
+        lines = int(max(_CSI_EXP_MIN, min(self._vts - _CSI_EXP_GAP, lines)))
+        try:
+            self._i2c.write(_IMX_REG_SHR0, (self._vts - lines).to_bytes(3, 'little'))
+            self._exposure = lines
+        except OSError as e:
+            log.debug('CSI: запись выдержки не удалась: %s', e)
+
+    def _read_exposure(self) -> None:
+        """Прочитать текущую выдержку из SHR0 (после старта драйвера — максимум)."""
+        if self._i2c is None:
+            return
+        try:
+            shr = int.from_bytes(self._i2c.read(_IMX_REG_SHR0, 3), 'little')
+        except OSError as e:
+            log.debug('CSI: чтение выдержки не удалось: %s', e)
+            return
+        if 0 < shr < self._vts:
+            self._exposure = self._vts - shr
 
     # --- обработка кадра ---
 
@@ -971,31 +1012,61 @@ class CsiRawCamera(CameraSource):
         img[:, 3::4] = words[..., 2] >> 8
         return img
 
+    @staticmethod
+    def _gain_steps(ratio: float) -> int:
+        """Шагов усиления (0.3 дБ) на заданное отношение яркости."""
+        steps = int(round(66.7 * math.log10(ratio)))
+        return steps or (1 if ratio > 1 else -1)
+
     def _maybe_ae(self, img: np.ndarray) -> None:
-        """Подстроить усиление/выдержку по средней яркости кадра."""
+        """Подстроить усиление/выдержку/длину кадра по средней яркости кадра."""
         if self._i2c is None or self.fixed_gain is not None:
             return
         self._ae_count += 1
+        if self._ae_hold:
+            # Пауза после записи регистров: кадр с новым значением появляется
+            # через 1–2 кадра, без паузы AE «перелетает» и раскачивается.
+            self._ae_hold -= 1
+            return
         if self._ae_count % 3:
             return
         mean = float(img[::16, ::16].mean())
+        if not self._exposure:
+            # Выдержка ещё не известна (чтение SHR0 не удалось) — считаем её
+            # максимальной, иначе первый же шаг «вниз» уронил бы её до минимума.
+            self._read_exposure()
+            if not self._exposure:
+                self._exposure = self._vts - _CSI_EXP_GAP
         ratio = _CSI_AE_TARGET / max(mean, 1.0)
-        if 0.8 <= ratio <= 1.25:
+        # Мёртвая зона: на шуме и мелких колебаниях регистры не трогаем.
+        if 0.85 <= ratio <= 1.18:
             return
-        # усиление линейно в дБ (0.3 дБ на шаг): шагов = 66.7 * log10(ratio)
-        step = 66.7 * math.log10(ratio)
-        if step > 0:
-            new_gain = min(_CSI_GAIN_MAX, int(round(self._gain + step)))
-            if new_gain > self._gain:
-                self._set_gain(new_gain)
+        # Демпфер: не больше 1.6x (0.68 EV) за шаг.
+        ratio = min(1.6, max(1 / 1.6, ratio))
+        exp_max = self._vts - _CSI_EXP_GAP
+        if ratio > 1:
+            # Темно: сначала выдержка до предела кадра (это бесплатно по fps —
+            # кадр всё равно длится VTS строк), затем усиление, затем длина кадра.
+            if self._exposure < exp_max:
+                self._set_exposure(self._exposure * ratio)
+            elif self._gain < _CSI_GAIN_MAX:
+                self._set_gain(min(_CSI_GAIN_MAX,
+                                   self._gain + self._gain_steps(ratio)))
             elif self._vts < self._vts_max:
-                self._set_vts(min(self._vts_max, int(self._vts * min(ratio, 2.0))))
+                self._set_vts(self._vts * ratio)
+            else:
+                return
         else:
-            new_gain = max(0, int(round(self._gain + step)))
-            if new_gain < self._gain:
-                self._set_gain(new_gain)
+            # Ярко: усиление вниз, затем выдержка (SHR0 растёт), затем кадр.
+            if self._gain > 0:
+                self._set_gain(max(0, self._gain + self._gain_steps(ratio)))
+            elif self._exposure > _CSI_EXP_MIN:
+                self._set_exposure(self._exposure * ratio)
             elif self._vts > self._vts_min:
-                self._set_vts(max(self._vts_min, int(self._vts * max(ratio, 0.5))))
+                self._set_vts(self._vts * ratio)
+            else:
+                return
+        self._ae_hold = 2
 
     def _to_bgr(self, img: np.ndarray) -> np.ndarray:
         """Дебайер, баланс белого (серый мир) и приведение к рабочему размеру.
