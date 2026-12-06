@@ -440,12 +440,20 @@ class USBCamera(CameraSource):
 _V4L2_CAPTURE_MPLANE = 9
 _V4L2_MEMORY_MMAP = 1
 _VIDIOC_G_FMT = 0xC0D05604
+_VIDIOC_S_FMT = 0xC0D05605
 _VIDIOC_REQBUFS = 0xC0145608
 _VIDIOC_QUERYBUF = 0xC0585609
 _VIDIOC_QBUF = 0xC058560F
 _VIDIOC_DQBUF = 0xC0585611
 _VIDIOC_STREAMON = 0x40045612
 _VIDIOC_STREAMOFF = 0x40045613
+# Формат сенсора (struct v4l2_subdev_format, 88 байт): which=ACTIVE, pad, затем
+# mbus-формат (width, height, code, ...). TRY (which=0) не применяется.
+_VIDIOC_SUBDEV_S_FMT = 0xC0585605
+# Перечисление сущностей media-графа (struct media_entity_desc, 256 байт):
+# имя — в 4..36, число падов — 52, major/minor узла — 72/76.
+_MEDIA_IOC_ENUM_ENTITIES = 0xC1007C01
+_MEDIA_ENTITY_ID_FLAG_NEXT = 1 << 31
 
 # Порядок Байера -> код OpenCV. У IMX415 на этой плате csi2 отдаёт GB/RG.
 _CSI_BAYER_CODES = {
@@ -464,7 +472,18 @@ _IMX_REG_GAIN = 0x3090  # 16-bit LE: аналоговое усиление, 0.3 
 _CSI_GAIN_MAX = 240     # 0xF0: ~72 дБ
 _CSI_VTS_MIN = 2250
 _CSI_VTS_MAX = 9000
-_CSI_AE_TARGET = 900.0  # средняя яркость 12-битного кадра
+# Средняя яркость кадра в 8-битной шкале (12-bit 900 >> 4 ≈ 56).
+_CSI_AE_TARGET = 56.0
+# rkcif теряет каждый третий кадр при двух буферах (приложение держит один,
+# пока сенсор пишет в другой). Четыре буфера дают полные 15 fps режима.
+_CSI_NBUF = 4
+# Режимы сенсора IMX415 при двух MIPI-полосах (в драйвере supported_modes_2lane):
+# нативный 4K — 15 fps, 1284x720 — до 90 fps. Третий элемент — VTS режима:
+# меньшее значение драйвер не принимает, большее снижает fps (но удлиняет
+# выдержку — этим пользуется авто-экспозиция в темноте).
+_CSI_MODES = {'4k': (3864, 2192, 2250), '720p': (1284, 720, 1963)}
+# mbus-код режима: 12-bit Bayer GBRG (драйвер объявляет его для обоих режимов).
+_CSI_MBUS_SGBRG12 = 0x3010
 
 
 class _Timeval(ctypes.Structure):
@@ -602,20 +621,121 @@ def _find_imx415_i2c() -> _CsiI2C | None:
     return None
 
 
+def _media_entities(media: str) -> list[dict]:
+    """Сущности media-графа: имя, число падов и узел устройства (major/minor)."""
+    try:
+        fd = os.open(media, os.O_RDWR)
+    except OSError:
+        return []
+    out: list[dict] = []
+    ent_id = _MEDIA_ENTITY_ID_FLAG_NEXT
+    try:
+        while True:
+            buf = bytearray(256)
+            struct.pack_into('I', buf, 0, ent_id)
+            try:
+                fcntl.ioctl(fd, _MEDIA_IOC_ENUM_ENTITIES, buf)
+            except OSError:
+                break
+            ent_id = struct.unpack_from('I', buf, 0)[0]
+            out.append({
+                'id': ent_id,
+                'name': buf[4:36].split(b'\x00')[0].decode('utf-8', 'replace'),
+                'pads': struct.unpack_from('H', buf, 52)[0],
+                'major': struct.unpack_from('I', buf, 72)[0],
+                'minor': struct.unpack_from('I', buf, 76)[0],
+            })
+            ent_id |= _MEDIA_ENTITY_ID_FLAG_NEXT
+    finally:
+        os.close(fd)
+    return out
+
+
+def _csi_sensor_subdev(video: str) -> str | None:
+    """Subdev сенсора, подключённого к данному узлу rkcif.
+
+    Узлов stream_cif несколько (CAM1 и CAM2 — разные media-устройства), у обоих
+    сенсоров одинаковое имя, поэтому сенсор ищется в том media-графе, где есть
+    сущность именно нашего video-узла (сравнение по major/minor).
+    """
+    try:
+        minor = os.minor(os.stat(video).st_rdev)
+    except OSError:
+        return None
+    for media in sorted(Path('/dev').glob('media[0-9]*')):
+        ents = _media_entities(str(media))
+        if not any(e['major'] == 81 and e['minor'] == minor for e in ents):
+            continue
+        sensor = next((e for e in ents if 'imx415' in e['name']), None)
+        if sensor is None:
+            continue
+        for sd in Path('/dev').glob('v4l-subdev*'):
+            try:
+                st = os.stat(sd)
+            except OSError:
+                continue
+            if (os.major(st.st_rdev) == sensor['major']
+                    and os.minor(st.st_rdev) == sensor['minor']):
+                return str(sd)
+    return None
+
+
+def _subdev_set_fmt(dev: str, width: int, height: int) -> None:
+    """Поставить сенсору mbus-формат (ACTIVE) — выбор режима в драйвере."""
+    fd = os.open(dev, os.O_RDWR)
+    try:
+        buf = bytearray(88)
+        struct.pack_into('II', buf, 0, 1, 0)  # which=ACTIVE, pad=0
+        struct.pack_into('III', buf, 8, width, height, _CSI_MBUS_SGBRG12)
+        struct.pack_into('I', buf, 20, 1)  # field=NONE
+        struct.pack_into('I', buf, 24, 8)  # colorspace=RAW
+        fcntl.ioctl(fd, _VIDIOC_SUBDEV_S_FMT, buf)
+    finally:
+        os.close(fd)
+
+
+def _video_set_fmt(fd: int, width: int, height: int) -> None:
+    """Поставить размер кадра узлу rkcif (S_FMT, тип capture-mplane).
+
+    Остальные поля (fourcc 'GB12', field) берутся из текущего формата: с
+    обнулённым pixelformat драйвер отвечает EINVAL.
+    """
+    buf = bytearray(208)
+    struct.pack_into('I', buf, 0, _V4L2_CAPTURE_MPLANE)
+    fcntl.ioctl(fd, _VIDIOC_G_FMT, buf)
+    struct.pack_into('II', buf, 8, width, height)
+    fcntl.ioctl(fd, _VIDIOC_S_FMT, buf)
+
+
 class _CsiRawDevice:
     """Минимальный V4L2-захват сырых кадров с узла rkcif (stream_cif)."""
 
-    def __init__(self, path: str, nbuf: int = 2) -> None:
+    def __init__(
+        self,
+        path: str,
+        nbuf: int = _CSI_NBUF,
+        width: int = 0,
+        height: int = 0,
+    ) -> None:
         self.path = path
         self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        # S_FMT делается на том же fd, что и буферы: если закрыть узел между
+        # S_FMT и открытием потока, rkcif возвращает формат по режиму сенсора.
+        if width and height:
+            _video_set_fmt(self.fd, width, height)
         fmt = bytearray(208)
         struct.pack_into('I', fmt, 0, _V4L2_CAPTURE_MPLANE)
         fcntl.ioctl(self.fd, _VIDIOC_G_FMT, fmt)
         self.width, self.height = struct.unpack_from('II', fmt, 8)
         self.fourcc = fmt[16:20].decode('ascii', 'replace').strip('\x00 ')
         self.size, self.bpl = struct.unpack_from('II', fmt, 28)
-        # 12-bit Bayer упакован по 4 пикселя в 6 байт; хвост строки — выравнивание.
-        payload = self.bpl - 128
+        # 12-bit Bayer упакован по 4 пикселя в 6 байт: полезная часть строки —
+        # 1.5 байта на пиксель ширины (4K: 5760 при stride 5888, 720p: 1926 при
+        # 2048). Хвост строки — выравнивание, его надо срезать, иначе кадр
+        # «съезжает» по строкам.
+        payload = (self.width * 3) // 2
+        if payload <= 0 or payload % 6 or payload > self.bpl:
+            payload = self.bpl - 128  # запасной вариант для нестандартных ширин
         if payload <= 0 or payload % 6:
             payload = self.bpl
         self.payload = payload
@@ -693,13 +813,17 @@ class CsiRawCamera(CameraSource):
         height: int = 0,
         gain: int = -1,
         vts: int = 0,
+        size: str = '4k',
     ) -> None:
         self.width = width or 640
         self.height = height or 480
         self.fixed_gain = gain if gain >= 0 else None
-        self._vts_min = _CSI_VTS_MIN
+        # Режим сенсора: '4k' (3840x2160, 15 fps) или '720p' (1284x720, до 90 fps).
+        self.size = size if size in _CSI_MODES else '4k'
+        self._vts_req = vts
+        self._vts_min = _CSI_MODES[self.size][2]
         self._vts_max = _CSI_VTS_MAX
-        self._vts = min(max(vts or 3000, self._vts_min), self._vts_max)
+        self._vts = self._vts_min
         self._gain = 0
         self._raw: _CsiRawDevice | None = None
         self._i2c: _CsiI2C | None = None
@@ -722,11 +846,29 @@ class CsiRawCamera(CameraSource):
                           key=lambda p: int(p.name[5:] or 0)):
             if 'stream_cif' not in _v4l2_name(str(dev)):
                 continue
+            # Режим сенсора выставляется до открытия буферов узла: 720p даёт
+            # ~90 fps и вшестеро более дешёвую распаковку, 4K — 15 fps.
+            want_w, want_h = _CSI_MODES[self.size][:2]
+            subdev = _csi_sensor_subdev(str(dev))
+            if subdev is None:
+                log.warning('CSI %s: сенсор не найден, режим %s не применить',
+                            dev, self.size)
+            else:
+                try:
+                    _subdev_set_fmt(subdev, want_w, want_h)
+                except OSError as e:
+                    log.warning('CSI %s: режим %s не переключился (%s)',
+                                dev, self.size, e)
             try:
-                raw = _CsiRawDevice(str(dev))
+                raw = _CsiRawDevice(str(dev), width=want_w, height=want_h)
             except OSError as e:
                 log.debug('CSI %s: не открылся (%s)', dev, e)
                 continue
+            # Режим 4K драйвер отдаёт как 3840x2160 (кроп из 3864x2192) —
+            # поэтому сверяем с допуском, а не на точное равенство.
+            if abs(raw.res_width - want_w) > 32:
+                log.warning('CSI: режим %s не применился (узел отдал %sx%s)',
+                            self.size, raw.res_width, raw.res_height)
             code = _CSI_BAYER_CODES.get(raw.fourcc)
             if code is None or raw.res_width < 64:
                 log.info('CSI %s: формат %s не подходит', dev, raw.fourcc)
@@ -735,6 +877,11 @@ class CsiRawCamera(CameraSource):
             self._raw = raw
             self._bayer_code = code
             self._device = str(dev)
+            # Минимальный VTS — из таблицы режима: 2250 для 4K (15 fps),
+            # 1963 для 720p (90 fps). Он же — значение по умолчанию.
+            self._vts_min = 2250 if raw.res_width >= 3000 else 1963
+            self._vts = min(max(self._vts_req or self._vts_min,
+                                self._vts_min), self._vts_max)
             log.info('CSI: %s %sx%s %s stride=%s -> %sx%s', dev, raw.res_width,
                      raw.res_height, raw.fourcc, raw.bpl, self.width, self.height)
             self._i2c = _find_imx415_i2c()
@@ -795,10 +942,17 @@ class CsiRawCamera(CameraSource):
     # --- обработка кадра ---
 
     def _decode(self, data: bytes) -> np.ndarray | None:
-        """12-bit packed Bayer -> uint16 (высота x ширина).
+        """12-bit packed Bayer -> uint8 (высота x ширина).
 
         Строка кадра занимает bpl байт: полезные payload байт (4 пикселя на
-        6 байт) и нулевое выравнивание в хвосте.
+        6 байт) и нулевое выравнивание в хвосте. Распаковка сразу в 8-битную
+        шкалу (старшие 8 бит из 12): для моделей 640 это не отличается от
+        прежних 16 бит, но вдвое дешевле по памяти и копированиям.
+
+        Четыре пикселя на 6 байт (три слова LE w0,w1,w2):
+          p0 = w0 & 0xFFF;  p1 = (w0 >> 12) | ((w1 & 0xFF) << 4)
+          p2 = (w1 >> 8)   | ((w2 & 0xF) << 8); p3 = (w2 >> 4) & 0xFFF
+        В 8-битной шкале (>> 4) формулы сводятся к сдвигам и маскам.
         """
         raw = self._raw
         if raw is None:
@@ -810,11 +964,11 @@ class CsiRawCamera(CameraSource):
         buf = np.frombuffer(data, np.uint8, count=need).reshape(
             raw.res_height, stride)[:, :raw.payload]
         words = buf.view('<u2').reshape(raw.res_height, -1, 3)
-        img = np.empty((raw.res_height, raw.res_width), np.uint16)
-        img[:, 0::4] = words[..., 0] & 0x0FFF
-        img[:, 1::4] = (words[..., 0] >> 12) | ((words[..., 1] & 0x00FF) << 4)
-        img[:, 2::4] = (words[..., 1] >> 8) | ((words[..., 2] & 0x000F) << 8)
-        img[:, 3::4] = (words[..., 2] >> 4) & 0x0FFF
+        img = np.empty((raw.res_height, raw.res_width), np.uint8)
+        img[:, 0::4] = words[..., 0] >> 4
+        img[:, 1::4] = words[..., 1] & 0x00FF
+        img[:, 2::4] = (words[..., 1] >> 12) | ((words[..., 2] & 0x000F) << 4)
+        img[:, 3::4] = words[..., 2] >> 8
         return img
 
     def _maybe_ae(self, img: np.ndarray) -> None:
@@ -844,9 +998,25 @@ class CsiRawCamera(CameraSource):
                 self._set_vts(max(self._vts_min, int(self._vts * max(ratio, 0.5))))
 
     def _to_bgr(self, img: np.ndarray) -> np.ndarray:
-        """Дебайер, баланс белого (серый мир) и приведение к рабочему размеру."""
-        a8 = (img >> 4).astype(np.uint8)
-        bgr = cv2.cvtColor(a8, self._bayer_code)
+        """Дебайер, баланс белого (серый мир) и приведение к рабочему размеру.
+
+        Если целевой размер не больше половины кадра, дебайер делается сразу
+        в половинном разрешении: четыре цветовые плоскости сэмплируются
+        напрямую, без полноразмерного BGR и дорогого INTER_AREA с 4K.
+        Для GBRG: B — (чёт, нечет), R — (нечет, чёт), G — оба «зелёных».
+        """
+        raw = self._raw
+        half = (raw is not None
+                and self._bayer_code == cv2.COLOR_BayerGB2BGR
+                and self.width <= raw.res_width // 2
+                and self.height <= raw.res_height // 2)
+        if half:
+            b = img[0::2, 1::2]
+            r = img[1::2, 0::2]
+            g = (img[0::2, 0::2] >> 1) + (img[1::2, 1::2] >> 1)
+            bgr = cv2.merge([b, g, r])
+        else:
+            bgr = cv2.cvtColor(img, self._bayer_code)
         if bgr.shape[1] != self.width or bgr.shape[0] != self.height:
             bgr = cv2.resize(bgr, (self.width, self.height),
                              interpolation=cv2.INTER_AREA)
@@ -1062,6 +1232,7 @@ class CameraManager:
         target_size: int = 0,
         csi_gain: int = -1,
         csi_vts: int = 0,
+        csi_size: str = '4k',
     ) -> None:
         self.cam_mode = cam_mode
         self.width = width
@@ -1071,6 +1242,7 @@ class CameraManager:
         self.target_size = target_size
         self.csi_gain = csi_gain
         self.csi_vts = csi_vts
+        self.csi_size = csi_size
         self._source: CameraSource | None = None
         self._fallback_count = 0
         self._max_fallback = 2
@@ -1111,6 +1283,7 @@ class CameraManager:
                 self.height or 480,
                 gain=self.csi_gain,
                 vts=self.csi_vts,
+                size=self.csi_size,
             )
             if source.open():
                 self._source = source

@@ -64,7 +64,12 @@ class Config:
         # сенсора (0..240, шаг 0.3 дБ), -1 = авто-экспозиция; CAM_CSI_VTS —
         # длина кадра в строках (2250..9000): больше = длиннее выдержка и ниже fps.
         self.cam_csi_gain: int = int(os.environ.get('CAM_CSI_GAIN', '-1'))
-        self.cam_csi_vts: int = int(os.environ.get('CAM_CSI_VTS', '3000'))
+        # CAM_CSI_VTS: длина кадра в строках (0 — значение режима: 2250 для 4K,
+        # 1963 для 720p); больше = длиннее выдержка и ниже fps.
+        self.cam_csi_vts: int = int(os.environ.get('CAM_CSI_VTS', '0'))
+        # CAM_CSI_SIZE: режим сенсора — '4k' (3840x2160, 15 fps) или
+        # '720p' (1284x720, до 90 fps; впятеро дешевле в распаковке).
+        self.cam_csi_size: str = os.environ.get('CAM_CSI_SIZE', '4k')
         # Трекинг (по умолчанию выключен — деплой работает без него):
         # TRACKER=on|off; TRACKER_CMC — компенсация движения камеры sof|off;
         # TRACKER_REID — нейро-ReID (osnet, RKNN/ONNX), Фаза 2: off now.

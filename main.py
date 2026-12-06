@@ -5,10 +5,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import signal
 import sys
 import threading
 from typing import TYPE_CHECKING
+
+# OpenBLAS (numpy) по умолчанию поднимает пул потоков по числу ядер и крутит
+# его в спин-ожидании даже между вызовами: на RK3588 seg-постпроцесс
+# (`coeffs @ proto`) занимал 6–7 ядер постоянно. Мелким matmul хватает одного
+# потока; ставить до импорта numpy/cv2 (переменные читаются при инициализации).
+os.environ.setdefault('OPENBLAS_NUM_THREADS', '1')
+os.environ.setdefault('OMP_NUM_THREADS', '1')
+
+import cv2
+
+# OpenCV по умолчанию держит пул потоков по числу ядер и активно крутит их
+# между вызовами: на RK3588 это ~6–7 постоянно занятых ядер при 10 fps и лишний
+# нагрев. Наши операции мелкие (letterbox 640, half-res дебайер) — однопоточный
+# режим не медленнее и не отбирает ядра у NPU/постпроцесса. Ставим сразу после
+# import cv2: после первой операции пул уже создан и настройка не применяется.
+cv2.setNumThreads(1)
 
 from waitress import serve
 
