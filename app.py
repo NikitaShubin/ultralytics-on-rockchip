@@ -170,6 +170,10 @@ def create_app(
 ) -> Flask:
     """Создание и настройка Flask приложения."""
     app = Flask(__name__)
+    # Шаблоны смонтированы в контейнер (./templates), поэтому перечитываем их
+    # при изменении файла: иначе правка UI не видна до перезапуска процесса
+    # (Jinja кеширует скомпилированный шаблон при debug=False).
+    app.config['TEMPLATES_AUTO_RELOAD'] = True
     _last_objects: list[dict] = []
     _last_jpeg: bytes | None = None
     _last_fps: float = 0.0
