@@ -1,27 +1,39 @@
-.PHONY: bench bench-pilot bench-model report csi-status csi-enable csi-check csi-probe
+.PHONY: bench bench-pilot bench-model report csi-dtbo csi-status csi-enable csi-check csi-probe
 
-# MIPI CSI-камеры (Orange Pi 5 Pro): штатные DT-оверлеи cam1/cam2.
+# MIPI CSI-камеры (Orange Pi 5 Pro): модули IMX415 на CAM1/CAM2.
 # Запуск в privileged-контейнере: /boot пишется от root (sudo на хосте
-# не нужен). /proc/device-tree — общий с ядром, /dev и /sys.module — с хоста.
+# не нужен). /proc/device-tree — общий с ядром, /dev и /sys — с хоста,
+# tools/ смонтирован read-only (готовые dtbo + скрипт диагностики).
 CSI_DOCKER = docker run --rm --privileged \
 	-v /boot:/boot -v /dev:/dev -v /sys/module:/sys/module:ro \
 	-v "$(CURDIR)/tools:/tools:ro" \
 	--entrypoint python3 percept-percept:latest /tools/csi_cameras.py
 
-# Текущее состояние: board, overlays=, csi2-dphy, /dev/media*, /dev/video*
+# Сборка НАШИХ dtbo на хосте (в образе сервиса нет dtc). Оверлеи
+# tools/dtbo/rk3588-imx415-cam{1,2}.dts переописывают узел OV на IMX415.
+DTC ?= dtc
+CSI_DTBO = tools/dtbo/rk3588-imx415-cam1.dtbo tools/dtbo/rk3588-imx415-cam2.dtbo
+
+tools/dtbo/%.dtbo: tools/dtbo/%.dts
+	$(DTC) -@ -I dts -O dtb -o $@ $<
+
+csi-dtbo: $(CSI_DTBO)
+
+# Текущее состояние: плата, overlays=, csi2-dphy, media-граф, камеры.
 csi-status:
 	$(CSI_DOCKER) status
 
-# Включить штатные оверлеи камер (с бэкапом orangepiEnv.txt); нужен reboot.
-csi-enable:
+# Установить dtbo из tools/dtbo и прописать overlays= (с бэкапом env);
+# применяются только после перезагрузки (при залипшем PDN — полное выключение).
+csi-enable: csi-dtbo
 	$(CSI_DOCKER) enable
 
-# Проверка после перезагрузки: поднялись ли сенсоры и V4L2-узлы.
+# Проверка после перезагрузки: драйвер imx415, media-граф, узел rkcif.
 csi-check:
 	$(CSI_DOCKER) check
 
-# Отладка шлейфа: скан шин камер, bind драйвера, dmesg, вердикт.
-# Живой детектор (шевелить шлейф и смотреть): make csi-probe CSI_PROBE_ARGS='--watch 2'
+# Отладка шлейфа: i2c 0x1a (EBUSY = живой), chip id, GPIO PDN/RST, dmesg.
+# Живой детектор: make csi-probe CSI_PROBE_ARGS='--watch 2'
 CSI_PROBE_ARGS ?=
 csi-probe:
 	$(CSI_DOCKER) probe $(CSI_PROBE_ARGS)

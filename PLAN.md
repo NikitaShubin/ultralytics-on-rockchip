@@ -1,6 +1,9 @@
 # PLAN.md — Корректность деплоя YOLO (ultralytics ↔ наша инфраструктура)
 
-Статус: АКТИВЕН (обновлено 2026-08-09). Источник истины для следующего агента.
+Статус: ВЫПОЛНЕН / АРХИВ (обновлено 2026-12-06). Источник истины по текущему
+состоянию — `AGENTS.md` (Work State); здесь остаётся история работ по
+эквивалентности и приёмочные критерии. Всё, что раньше числилось «не сделано»,
+сверено с кодом и платой — см. раздел 8.
 Все обсуждения — на русском (см. AGENTS.md).
 
 > ПРИМЕЧАНИЕ (2026-08-09): все числовые замеры и их упоминания удалены по решению
@@ -61,9 +64,10 @@ deploy.sh <model> --fp16|--int8|--onnx
 - `_generate_postprocess` генерирует все 5 задач без плейсхолдеров, `py_compile` OK.
 
 ### 3.3 Не сделано / по желанию пользователя
-- RKNN-деплой (int8) — отложен по решению пользователя.
-- Полные interleaved-прогоны (limit 500/5000) для части задач — по желанию.
-- Регрессия конвертера (mini-метрики на конвертерных файлах) — по желанию.
+Актуальный разбор — раздел 8 (сверка с кодом на 2026-12-06). Кратко:
+RKNN-деплой (int8) работает и используется (веб-выбор точности + `deploy.sh --int8`);
+полные interleaved-прогоны выполнены; регрессия конвертерной генерации осталась
+необязательной (фактическая регрессия — фазы validate/eval в `benchmark.py`).
 
 ### 3.4 INT8 эксперимент (2026-08-09)
 - **ЗАВЕРШЁН** (Этап H): наш RK-opt путь теряет при INT8 ~1%, нативный ultralytics
@@ -336,8 +340,9 @@ mask 0.01; class_id строго), инкрементальные per-image tp-�
    sigmoid только к kpts.
 8. **`/255.0` только в default letterbox-пути** `ModelBackend.detect()`, не в `infer()`.
 9. **cls preprocessing**: PIL Resize(224, bilinear)+CenterCrop(224)+ToTensor, НЕ letterbox.
-10. **Система 8GB RAM**: один контейнер `--memory=4g`, eval с `--limit 500`;
-    долгие процессы в фон (`> /tmp/xxx.log 2>&1 & disown`).
+10. **Система 8GB RAM**: один контейнер за раз (память — `mem_limit: 5.5g` в
+    `convert/docker-compose.yml`), eval с `--limit 500` для черновых прогонов;
+    долгие процессы в фон через tmux (nohup из bash-инструмента не выживает).
 11. **fast_nms obb** = реплика `TorchNMS.fast_nms`: сортировка по score, `batch_probiou`,
     `triu(diagonal=1)`, keep где `np.any(ious_np[:j,j]>=IOU_THRESH)` ложно.
 12. **std ONNX выход уже decoded**: `(1,4+nc,total)` xywh + sigmoid cls. RK-opt — сырые
@@ -349,39 +354,47 @@ mask 0.01; class_id строго), инкрементальные per-image tp-�
 15. **obb ref: ультралайтс NMS имеет time_limit** (2.0+max_time_img*bs) и под CPU-нагрузкой
     урезает preds. Для честного ref задавать max_time_img=1000 (monkeypatch
     nms.non_max_suppression) или сравнивать по capture preds.
-16. **Данные — не в git**: `benchmark/data/`, `benchmark/results/`, `convert/datasets/`,
-    `cache/`, логи, `.tsv`-результаты — запрещено коммитить (AGENTS.md).
+16. **Данные — не в git**: `benchmark/data/`, `convert/datasets/`, `cache/`, логи —
+    запрещено коммитить. **Исключение** (по AGENTS.md): `benchmark/results/results.json`,
+    `benchmark/results/summary.tsv` и `benchmark/results/report/` коммитятся — это
+    аддитивные результаты на фиксированном железе (Orange Pi 5 Pro).
 
 ## 6. Команды
 
-```bash
-# std (std ONNX)
-docker run --rm --memory=4g --entrypoint python -w /app/percept \
-  -v /home/orangepi/work/percept:/app/percept \
-  -v /home/orangepi/work/percept/datasets:/app/datasets \
-  percept-converter:latest \
-  benchmark/eval.py detect datasets/coco_val2017 --model-dir cache/yolo11n_std --model-name yolo11n_std --backend cpu
+Актуальные команды (запускаются из корня проекта; контейнеры поднимает сам
+`benchmark.py`, вручную — через `convert/docker-compose.yml`):
 
-# eval-фаза benchmark (FULL × все quantize; docker compose run)
+```bash
+# Полный прогон всех моделей: convert → validate → bench → eval + отчёт
+make bench
+
+# Одна модель / только eval-фаза
+python3 benchmark/benchmark.py --model yolo26n
 python3 benchmark/benchmark.py --phase eval --model yolov8n
 
-# Полный бенчмарк одной модели (convert → validate → bench → eval)
-cd benchmark && python3 benchmark.py --phase all --model yolo26n
+# eval.py вручную: std ONNX (CPU)
+docker compose -f convert/docker-compose.yml run --rm --entrypoint python convert \
+  benchmark/eval.py detect /app/datasets/coco_val2017 \
+  --model-dir /app/cache/yolo11n_std --model-name yolo11n_std --backend cpu
 
-# rknn-вариант вручную:
-docker compose -f convert/docker-compose.yml run --rm \
-  --entrypoint python convert \
+# eval.py вручную: RKNN FP16 (реальный NPU)
+docker compose -f convert/docker-compose.yml run --rm --entrypoint python convert \
   benchmark/eval.py detect /app/datasets/coco_val2017 \
   --model-dir /app/cache/yolo11n --model-name yolo11n \
   --backend npu --rknn-suffix _fp16
 
-# ref (эталон) — /tmp/opencode/rec_*.py (rec_detect_full.py, rec_pose_full.py,
-# rec_seg_mini.py, rec_obb.py), результаты в *.pkl
+# Interleaved ref/std/rko (позиционные: модель и задача)
+docker compose -f convert/docker-compose.yml run --rm --entrypoint python convert \
+  benchmark/run_3way_eval.py yolo26n detect --force
 
-# Конвертация модели
+# Конвертация + деплой модели
 ./deploy.sh yolo26n-pose --fp16
-# или прямо convert.py: docker compose run --rm convert yolo26n-pose --fp16
+# или напрямую convert.py: docker compose run --rm convert yolo26n-pose --fp16
 ```
+
+Важно: `docker compose run --memory=...` не существует — лимит памяти задан
+`mem_limit: 5.5g` в `convert/docker-compose.yml` (у `docker run` флаг `--memory`
+валиден). Результаты interleaved лежат в `cache/3way_results/` (в git не входят).
 
 ## 7. Ключевые файлы
 
@@ -393,6 +406,31 @@ docker compose -f convert/docker-compose.yml run --rm \
 - `convert/patches/rknn_patch.py` — патчи голов (RK-opt выходы), есть yolo26-патчи.
 - `convert/templates/*_postprocess.py` — ШАБЛОНЫ (обновлены до доказанной логики).
 - `cache/yolo11n_{,_std,}{,-seg_std,-pose_std,-obb_std,-cls_std}/` — проверенные постпроцессы.
-- `cache/3way_results/*.json` — результаты interleaved-прогонов.
-- `/tmp/opencode/rec_*.py` — скрипты эталонов .val + pkl (утеряны 2026-08-07, не полагаться).
-- `AGENTS.md` — Work State (автообновляется).
+- `cache/3way_results/<model>-<task>_interleaved.json` — результаты interleaved-прогонов
+  (в git не входят; перегон — `--force`).
+- `AGENTS.md` — Work State (автообновляется): текущее состояние сервиса, камер, трекера.
+- `README.md` — пользовательская документация (сервис, камеры, модели, настройки).
+
+## 8. Сверка «не сделано» с кодом (2026-12-06)
+
+Прошёлся по всем пунктам «осталось/не сделано» из разделов 2–7. Итог:
+
+| Пункт из плана | Состояние на 2026-12-06 |
+|---|---|
+| Этап B: регрессия конвертерной генерации postprocess | **Не автоматизировано** (по желанию). Фактическая регрессия — фазы `validate`/`eval` в `benchmark.py` + `run_3way_eval.py`; отдельный mini-тест не делали |
+| Этап C: RKNN-деплой (int8) | **Работает**: `deploy.sh --int8/--int8-calib`, веб-выбор точности, `_int8*.rknn` в бенчмарке |
+| Этап F: перегенерировать `cache/3way_results/*.json` | Результаты **не коммитятся** (кеш). Перегон — `run_3way_eval.py … --force` |
+| Этап F: обновить AGENTS.md/PLAN.md | Выполнено (этот раздел — часть сверки) |
+| Открытая аномалия: RK-opt fp32 ниже std | **Снята**: interleaved-прогоны дали `ref==std==rko` на всех линейках; причина прежних чисел — старый ONNX/конфиг |
+| `cache/yolo11n/yolo11n.onnx` «сломан» (1 выход) | **Уже восстановлен** (проверено 2026-12-06: 9 выходов, RK-opt per-stride) |
+| `/tmp/opencode/rec_*.py` (эталонные `.val()` + pkl) | Утеряны при перезагрузке; заменены `benchmark/run_3way_eval.py` (ref считается в том же цикле) |
+| «Один контейнер, `--memory=4g`» | Актуально: один контейнер за раз; память — `mem_limit: 5.5g` в `convert/docker-compose.yml` (у `docker compose run` флага `--memory` нет) |
+| Полные interleaved-прогоны (500/5000) | Выполнены в рамках свипа; при необходимости повторяются одной командой |
+
+**Реально оставшееся (необязательное):**
+1. Автотест регрессии генерации постпроцессов по шаблонам (`Этап B`) — сейчас это
+   делает человек через `benchmark.py --phase validate/eval`.
+2. Повторный полный бенчмарк после обновления ultralytics (версия зафиксирована —
+   образ `percept-converter:latest`, 8.4.105).
+3. Полезность ReID на длинной записи (см. Next Move в AGENTS.md) — не относится
+   к эквивалентности, это эксплуатационный вопрос.

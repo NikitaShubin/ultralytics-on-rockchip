@@ -4,7 +4,8 @@
 Поддерживает **111 моделей** Ultralytics YOLO (v3/v5/v8/v9/v10/v11/v12/v26)
 во всех шести задачах: detect, segment, pose, classify, OBB, semantic segmentation.
 
-**Архитектура**: `CameraSource` → `VideoLoop` (capture → Pipeline) → Flask HTTP + WebSocket → браузер.
+**Архитектура**: `CameraSource` → `VideoLoop` (захват → поворот/отражение → Pipeline →
+трекер) → Flask HTTP + WebSocket → браузер.
 
 **Целевое железо**: Orange Pi 5 Pro (RK3588S), NPU 6 TOPS.
 
@@ -17,14 +18,12 @@
 | Конвертация YOLO → RKNN | Конвертируются все задачи |
 | Eval точности (eval.py) | Для всех 6 задач (det/seg/pose/cls/obb/sem), варианты ONNX/FP16/INT8/INT8-calib |
 | FPS бенчмарк | 111 моделей (ONNX/FP16/INT8/INT8-calib) + per-core CPU/NPU |
-| Веб-интерфейс | Live viewer + тестовая галерея |
+| Веб-интерфейс | Live viewer + меню настроек (камера, модель, поворот, отражение) |
+| Камеры: MIPI CSI IMX415 | Работает (CAM1 и CAM2, см. «MIPI CSI-камеры») |
 | Камеры: USB/UVC | Работает |
 | Камеры: GigE Vision (Basler) | Работает |
-| Камеры: RTSP | Работает |
-| Камеры: V4L2 | Работает |
-| Камеры: RTSP через OpenCV | Работает |
-| Камеры: WebRTC | Нестабильно |
-| Камеры: GStreamer | Нестабильно |
+| Камеры: файл/поток | Работает (`CAM_MODE=file`) |
+| Трекинг объектов | Работает (ByteTrack-стиль + ReID, `TRACKER=on` по умолчанию) |
 | Полная русификация кода | ✅ Завершена |
 | Стресс-тест NPU/CPU/RAM | ✅ bash + python |
 | INT8 калибровка | Автозагрузка датасета (COCO/DOTA/Cityscapes/ImageNet) |
@@ -37,7 +36,7 @@
   Тяжёлые зависимости (ultralytics, rknn-toolkit, torch) на хост ставить НЕ нужно —
   всё выполняется в контейнерах.
 - RK3588S с библиотеками NPU: `librknnrt.so`, `librknn_api.so`
-- USB камера (MJPEG) или GigE Vision камера (Basler)
+- Камера: USB (MJPEG), GigE Vision (Basler) или MIPI CSI IMX415 (шлейф на CAM1/CAM2)
 
 ### Предустановка: RKNN Runtime (версия >= 2.3.2)
 
@@ -207,15 +206,88 @@ sudo systemctl daemon-reload
 
 | `CAM_MODE` | Описание |
 |------------|----------|
-| `auto` | GigE → USB → file (автофоллбэк) |
-| `ip` | Только GigE по `CAM_SOURCE` |
-| `usb` | Только USB камера |
-| `file` | Файл/поток из `CAM_SOURCE` |
+| `auto` | Автопоиск по приоритету: GigE → USB → MIPI CSI → файл |
+| `csi` | MIPI CSI IMX415 (шлейф), узел `CAM_CSI_DEV` |
+| `usb` | USB/UVC камера (`CAM_USB_DEV`, иначе первая найденная) |
+| `ip` | Только GigE Vision (`CAM_GIGE_DEV` или `CAM_SOURCE`) |
+| `file` | Файл/поток из `CAM_SOURCE` (зацикливается) |
 
 ```bash
 CAM_MODE=auto docker compose up -d
 CAM_MODE=ip CAM_SOURCE=192.168.5.1 docker compose up -d
 ```
+
+Источник удобнее выбирать в веб-интерфейсе: **⚙ → Камера** (список строится по факту:
+CSI-узлы `rkcif`, USB/V4L2 с `/dev/v4l/by-id`, GigE через pypylon). Выбор пишется
+в `.env`, поэтому переживает `docker restart`.
+
+## MIPI CSI-камеры (IMX415)
+
+На Orange Pi 5 Pro работают оба шлейфовых разъёма: **CAM1** (`i2c-7`, media1,
+`/dev/video11`) и **CAM2** (`i2c-3`, media0, `/dev/video0`). Модули — IMX415
+(адрес `0x1a`); штатный DTB описывает только OV13850/OV13855, поэтому камера
+поднимается нашими DT-оверлеями (`tools/dtbo/*.dts`).
+
+```bash
+make csi-dtbo      # собрать dtbo на хосте (в образе сервиса нет dtc)
+make csi-enable    # установить dtbo + overlays= (с бэкапом), нужна перезагрузка
+make csi-check     # после загрузки: драйвер imx415 + media-граф + узел rkcif
+make csi-status    # состояние: overlays=, csi2-dphy, узлы, обе камеры
+make csi-probe     # отладка шлейфа: i2c 0x1a, chip id, GPIO PDN/RST, dmesg
+make csi-probe CSI_PROBE_ARGS='--watch 2'   # живой детектор: шевелим шлейф
+```
+
+Итоговая строка в `/boot/orangepiEnv.txt` (порядок важен — наши оверлеи последними):
+
+```
+overlays=opi5pro-cam1 opi5pro-cam2 imx415-cam1 imx415-cam2
+```
+
+Настройки захвата (в `.env` или через `docker compose`):
+
+| Переменная | По умолчанию | Описание |
+|------------|--------------|----------|
+| `CAM_CSI_DEV` | (первый `stream_cif`) | Узел rkcif при двух камерах: `/dev/video11` (CAM1) или `/dev/video0` (CAM2) |
+| `CAM_CSI_SIZE` | `4k` | Режим сенсора: `4k` (3840×2160, 15 fps) или `720p` (1284×720, до 90 fps) |
+| `CAM_CSI_GAIN` | `-1` | Усиление 0…240 (шаг 0.3 дБ), `-1` — авто-экспозиция |
+| `CAM_CSI_VTS` | `0` | Длина кадра в строках (`0` — значение режима: 2250/1963; больше — длиннее выдержка, ниже fps) |
+| `CAM_CSI_AE_TARGET` | `56` | Цель AE — средняя яркость 8-битного кадра (0…255) |
+| `CAM_CSI_AE_CLIP` | `0` | Бюджет пересвета, % пикселей ≥250 (`0` — не ограничивать) |
+
+Как это устроено:
+
+- **ISP без rkaiq не годится**: `/dev/video22` (rkisp_mainpath) отдаёт нули — 3A и
+  IQ-файла для IMX415 нет. Сервис берёт **сырой Bayer** с `rkcif`
+  (`stream_cif_mipi_id0`), режет stride (5888 байт, полезных 5760) и делает
+  half-res дебайер GBRG (~36 мс/кадр на 4K). Поэтому рабочее разрешение модели
+  (например, 640×640) на fps камеры не влияет — сенсор всегда отдаёт полный кадр.
+- **Авто-экспозиция** — три ступени: выдержка (регистр SHR0) → усиление → длина
+  кадра (VTS). Для белой стены цель поднимают в `.env` (например, 150), иначе
+  кадр уходит в серый.
+- **Ориентация шлейфа**: при неверной стороне шлейфа линия PDN не выводится
+  в 1, `0x1a` молчит (ENXIO), драйвер пишет `Unexpected sensor id(000000)`.
+  Переподключать шлейф только на выключенной плате; «залипший» PDN снимается
+  полным выключением/включением, а не тёплым reboot.
+- **Состояния i2c**: `EBUSY` = адрес занят драйвером (сенсор жив), `ACK` =
+  отвечает без драйвера, `ENXIO` = нет питания/контакта. Без стриминга драйвер
+  обесточивает сенсор, поэтому chip id может не читаться — это норма.
+
+Подробности по оверлеям и GPIO — `tools/dtbo/README.md`.
+
+## Ориентация кадра
+
+Камера может стоять вертикально или вверх ногами, а детектор обучен на
+нормальной ориентации. Поворот и отражение применяются **до** инференса, поэтому
+координаты детекций, трекера и веб-интерфейса совпадают:
+
+| Переменная | Значения | Описание |
+|------------|----------|----------|
+| `CAM_ROTATE` | `0`, `90`, `180`, `270` | Поворот кадра (по часовой) |
+| `CAM_FLIP` | `''`, `h`, `v`, `hv` | Отражение: горизонталь/вертикаль/оба |
+
+Настраивается в меню **⚙** (поворот и отражение H/V) или в `.env`; живой смены
+нет — процесс перезапускается (`os.execv`). Отражение применяется раньше
+поворота, чтобы «зеркало» оставалось зеркалом при любой ориентации корпуса.
 
 ## Управление моделями
 
@@ -246,6 +318,31 @@ curl "http://localhost:5000/reload?model=yolo11n-pose&rknn_suffix=_int8"
 - `?rknn_suffix=_int8` — выбрать INT8 RKNN модель (`_int8`, `_int8-calib`, `_fp16` — суффикс файла в `model/`)
 - `?rknn_suffix=` — пустое значение, использовать модель без суффикса
 - Без параметров — загружает `model.rknn` / `model.onnx`
+
+Полный набор настроек (камера + модель + поворот + отражение) отдаёт `GET /settings`,
+принимает `POST /settings` — один перезапуск на все изменения.
+
+## Трекинг объектов
+
+Трекер собственный (без AGPL-зависимостей): Kalman XYAH + двухпроходная ассоциация
+в стиле ByteTrack (уверенные детекции → треки, затем слабые 0.1–0.5 → свободные треки),
+компенсация движения камеры (CMC) и опциональный ReID.
+
+| Переменная | По умолчанию | Описание |
+|------------|--------------|----------|
+| `TRACKER` | `on` | Включить трекер (даёт `track_id` в `/objects`) |
+| `TRACKER_CONF` | `0.1` | Нижний порог детекций для трекера (ByteTrack-уровень); слабые треки живят ID, но не показываются |
+| `TRACKER_CMC` | `sof` | Компенсация движения камеры (`sof` — LK-поток + RANSAC, `off` — для стационарной камеры быстрее) |
+| `TRACKER_MAX_AGE` | `30` | Сколько кадров трек живёт в прогнозе Kalman без ассоциации |
+| `TRACKER_COAST` | `off` | Отдавать lost-треки в API (пунктирный bbox по прогнозу) |
+| `TRACKER_TRAILS` | `on` | Хвосты траекторий (до 24 точек) в API и на канвасе |
+| `TRACKER_REID` | `on` | Визуальный ReID: RKNN `osnet_x1_0_market` (int8, NHWC), фолбэк — ONNX CPU |
+| `TRACKER_REID_RKNN` | (дефолт) | Переопределить файл ReID-модели (имя в `model/reid/` или абсолютный путь) |
+
+Трекер работает после постпроцесса, ошибки изолированы (не убивают поток камеры).
+Веса ReID докачиваются по требованию в `model/reid/` (в git не кладутся); конвертер
+рабочего ReID — `convert/reid_market.py`. Без трекера включённых по умолчанию
+настроек хватает: `TRACKER=off` полностью отключает.
 
 ## Конвертация новой модели
 
@@ -306,8 +403,9 @@ python3 setup_datasets.py --imagenet    # ImageNet val (~6.3 GB) — classify
 ## Бенчмарк (4 фазы)
 
 Оркестратор `benchmark/benchmark.py` запускается на хосте (Orange Pi 5 Pro) и сам поднимает
-контейнеры (`convert` для convert/validate/eval, `percept` для bench). Четыре независимые
-фазы, можно запускать по отдельности.
+контейнер `convert` для всех четырёх фаз (в нём есть ultralytics/torch/PIL и доступ к NPU);
+persistent-контейнер `percept` на время bench останавливается, чтобы освободить NPU и память,
+и запускается обратно. Четыре независимые фазы, можно запускать по отдельности.
 
 Единая точка входа — корневой `Makefile`; главная команда (полный прогон всех моделей из
 `models.py` FULL + автогенерация отчёта с графиками) — без параметров:
@@ -469,24 +567,32 @@ percept/                     # Модули приложения
     └── __init__.py          # letterbox(), scale_coords()
 
 main.py                      # Точка входа (async)
-app.py                       # Flask HTTP сервер (/frame, /objects, /reload, /test)
+app.py                       # Flask HTTP: /frame, /objects, /settings, /cameras, /reload, /test
 pipeline.py                  # Оркестрация: загрузка постпроцесса + вызов ModelBackend
-config.py                    # Конфигурация (CLI/env)
-camera_source.py             # Абстракция камеры (USB/GigE/RTSP/V4L2/WebRTC/GStreamer)
-video_loop.py                # Async capture → detect → notify loop
+config.py                    # Конфигурация (CLI/env; .env важнее окружения контейнера)
+camera_source.py             # Камеры: USB, MIPI CSI IMX415, GigE, файл
+camera_control.py            # Список камер для веб-интерфейса + запись выбора в .env
+model_control.py             # Каталог моделей (model/ + cache/) и выбор точности
+env_file.py                  # Чтение/правка локального .env (на месте, без rename)
+video_loop.py                # Захват → поворот/отражение → detect → трекер → notify
+tracker.py                   # Трекер: Kalman XYAH, ByteTrack-стиль, CMC, ReID-фузия
+reid.py                      # ReID-эмбеддинги (RKNN osnet / ONNX CPU), докачка весов
 websocket_server.py          # WebSocket push для live viewer
 detector_frame.py            # DetectorFrame dataclass
-docker-compose.yml           # Сервис webcam
+docker-compose.yml           # Сервис percept
 Dockerfile                   # Образ (rknn-toolkit-lite2 + OpenCV + pypylon)
 model/                       # Активная модель (.rknn/.onnx + _postprocess.py + model_name.txt + quantize.txt)
 templates/
-├── index.html               # Live viewer (WebSocket + canvas)
+├── index.html               # Live viewer (HTTP poll + canvas, меню настроек ⚙)
 └── test.html                # Тестовая страница (галерея + drag-drop)
 test/                        # Тестовые изображения
 start.sh                     # Запуск сервера
 stop.sh                      # Остановка сервера
 deploy.sh                    # Деплой модели (конвертация + запуск, --int8 для калибровки)
 setup_datasets.py            # Загрузка датасетов (task --mini/--full, или --coco/--dota/--cityscapes/--imagenet)
+tools/
+├── csi_cameras.py           # MIPI CSI IMX415: status/enable/check/probe (make csi-*)
+└── dtbo/                    # DT-оверлеи камер: .dts + README (сборка make csi-dtbo)
 oc_manager.sh                # Менеджер разгона (test/apply/revert/monitor/set)
 oc_test.sh                   # Тест разгона (пошаговый переход по частотам)
 stress_test.sh               # Стресс-тест NPU/CPU/RAM (bash, Ctrl+C)
@@ -504,9 +610,11 @@ benchmark/
 ├── models.py                # Списки моделей (FULL: 111, PILOT: 21)
 ├── run_3way_eval.py         # Interleaved 3-way проверка: ultra-NMS vs std vs RK-opt постпроцесс
 └── results/                 # Журнал + отчёт (коммитятся): results.json, summary.tsv, report/
-Makefile                     # Единая точка входа: make bench / bench-pilot / bench-model / report
+Makefile                     # Точка входа: make bench / bench-pilot / bench-model / report / csi-*
 convert/
 ├── convert.py               # Конвертер YOLO → ONNX → RKNN (с кешем)
+├── reid_market.py           # Конвертер рабочего ReID (osnet_x1_0_market → RKNN int8)
+├── reid_rknn.py             # Конвертер ReID старого маршрута (x0.25/msmt, для истории)
 ├── templates/               # Шаблоны постпроцесса (7 задач: det/seg/cls/pose/obb/sem/detr)
 ├── patches/                 # RKNN-патчи
 ├── weights/                 # Исходные .pt
@@ -523,18 +631,48 @@ datasets/                    # Датасеты (скачиваются on-deman
 
 ## Конфигурация
 
+Значения по умолчанию — как в `docker-compose.yml`. `.env` в корне проекта
+перекрывает окружение контейнера (ключи `LOCAL_ENV_KEYS` в `env_file.py`:
+камера, ориентация, модель) — поэтому `docker restart` не сбрасывает выбор,
+сделанный в веб-интерфейсе.
+
+**Сервис и модель**
+
 | Переменная | По умолчанию | Описание |
-|------------|-------------|----------|
-| `BACKEND` | `npu` | `npu` или `cpu` |
-| `MODEL` | (из `model_name.txt`) | Имя модели (без расширения). Если не задано, читается из `model/model_name.txt` |
-| `PORT` | `5000` | HTTP порт |
-| `CAM_MODE` | `auto` | Режим камеры |
-| `CAM_SOURCE` | — | Источник (IP/USB/path) |
-| `CAM_W` / `CAM_H` | `640` / `480` | Разрешение камеры |
+|------------|--------------|----------|
+| `BACKEND` | `npu` | `npu` или `cpu` (`cpu` — ONNX) |
+| `MODEL` | (из `model_name.txt`) | Имя модели без расширения |
+| `MODEL_DIR` | `/app/model` | Каталог модели (может быть `/app/cache/<модель>`) |
+| `MODEL_QUANT` | — | `fp16` / `int8` / `int8-calib` (суффикс файла `<имя>_<точность>.rknn`; пусто — `model.rknn`/`quantize.txt`) |
+| `WEB_MODE` | `2` | `0` — без web, `1` — только WebSocket, `2` — WebSocket + HTTP UI |
+| `HOST` / `PORT` | `0.0.0.0` / `5000` | Адрес и порт HTTP |
+| `TEST_MODE` | `1` | Тестовая страница (файловый ввод) |
 | `JPEG_QUALITY` | `85` | Качество JPEG (1–100) |
 | `LOG_LEVEL` | `INFO` | Уровень логирования |
-| `MASK_FORMAT` | `contour` | Формат масок (contour/polygon) |
-| `TEST_MODE` | `1` | Тестовый режим (файловый ввод) |
+| `MASK_FORMAT` | `contour` | Формат масок (`contour`/`polygon`) |
+
+**Камера**
+
+| Переменная | По умолчанию | Описание |
+|------------|--------------|----------|
+| `CAM_MODE` | `auto` | `auto` / `csi` / `usb` / `ip` / `file` |
+| `CAM_SOURCE` | — | Источник: IP/USB/путь к файлу |
+| `CAM_W` / `CAM_H` | `0` / `0` | Разрешение кадра (`0` — авто) |
+| `CAM_RESOLUTION` | `model` | `model` — рабочее разрешение модели, `source` — максимум камеры |
+| `CAM_FPS` | `30` | Целевой fps USB-камеры |
+| `CAM_USB_DEV` | — | Конкретная USB/V4L2 камера (`/dev/videoN` или `/dev/v4l/by-id/...`) |
+| `CAM_GIGE_DEV` | — | GigE-камера: серийник/IP/имя |
+| `CAM_ROTATE` | `0` | Поворот до инференса: `0`/`90`/`180`/`270` |
+| `CAM_FLIP` | — | Отражение до инференса: `h`/`v`/`hv` |
+| `CAM_CSI_DEV` | — | Узел rkcif при двух камерах (`/dev/video11` CAM1, `/dev/video0` CAM2) |
+| `CAM_CSI_SIZE` | `4k` | Режим IMX415: `4k` (15 fps) или `720p` (до 90 fps) |
+| `CAM_CSI_GAIN` | `-1` | Усиление 0…240 (`-1` — авто-экспозиция) |
+| `CAM_CSI_VTS` | `0` | Длина кадра в строках (`0` — режимная: 2250/1963) |
+| `CAM_CSI_AE_TARGET` | `56` | Цель AE по средней яркости кадра |
+| `CAM_CSI_AE_CLIP` | `0` | Бюджет пересвета, % пикселей ≥250 (`0` — не ограничивать) |
+
+**Трекер** — см. раздел «Трекинг объектов» (`TRACKER`, `TRACKER_CONF`, `TRACKER_CMC`,
+`TRACKER_MAX_AGE`, `TRACKER_COAST`, `TRACKER_TRAILS`, `TRACKER_REID`, `TRACKER_REID_RKNN`).
 
 ## Доступные модели
 
@@ -556,9 +694,14 @@ datasets/                    # Датасеты (скачиваются on-deman
 
 | Route | Метод | Описание |
 |-------|-------|----------|
-| `/` | GET | Live viewer (HTTP poll, SVR/CLT FPS) |
+| `/` | GET | Live viewer (HTTP poll, SVR/CLT FPS, меню настроек ⚙) |
 | `/frame` | GET | Последний обработанный JPEG |
-| `/objects` | GET | JSON: детекции + fps + frame_id + model |
+| `/objects` | GET | JSON: детекции, fps, frame_id, модель, источник камеры, ориентация |
+| `/settings` | GET | Всё для меню: камеры, модели, точности, поворот, отражение |
+| `/settings` | POST | Применить настройки: один раз записать `.env` и перезапустить процесс |
+| `/cameras` | GET | Список камер (совместимость; то же есть в `/settings`) |
+| `/camera` | POST | Сменить камеру (совместимость): `{"id": "csi:/dev/video0"}` |
+| `/rotation` | POST | Поворот кадра (совместимость): `{"deg": 180}` |
 | `/reload` | GET | Перезагрузка модели (`?model=name&backend=cpu`) |
 | `/test` | GET | Тестовая страница (галерея + drag-drop) |
 | `/test/images` | GET | JSON: список тестовых изображений |
@@ -587,13 +730,16 @@ watch -n1 'cat /sys/class/devfreq/fdab0000.npu/load'
 ## Известные ограничения
 
 - YOLO-NAS, YOLOWorld не поддерживаются
+- **MIPI CSI (IMX415)**: работает через сырой Bayer с `rkcif`; ISP `rkisp` без
+  rkaiq (3A/IQ-файла для IMX415 нет) отдаёт нули, поэтому дебайер свой. Сервис
+  использует одну камеру за раз — переключение CAM1/CAM2 в меню настроек.
 - Компиляция RKNN на aarch64 медленная для больших моделей (>100 MB)
 - RT-DETR runtime init падает на NPU (используется CPU)
 - `quantize=16` (default) = float-модель; INT8 только с `quantize=8` + calibration
 - INT8 калибровка на 512 изображениях
 - GigE камера: первый захват может быть медленным (GVCP discovery)
 - USB камера на WiFi: HTTP poll может давать ~5fps из-за RTT
-- **RK3588S shared bus**: NPU инференс DMA может вызывать микро-глитчи USB камеры (~50мс). Код.camera_source.py` автоматически повторяет чтение при первом сбое перед закрытием камеры
+- **RK3588S shared bus**: NPU инференс DMA может вызывать микро-глитчи USB камеры (~50мс). Код `camera_source.py` автоматически повторяет чтение при первом сбое перед закрытием камеры
 - **Питание**: слабый БП вызывает brownout при одновременной нагрузке CPU+NPU+камера → перезагрузка. Рекомендуется БП ≥5V/4A
 - **ONNX CPU на RK3588S**: инференс через CPU потребляет слишком много энергии и вызывает brownout. Используйте всегда `BACKEND=npu`
 - **Конвертер Docker**: конвертация и eval в convert-контейнере идут на реальном NPU (`/dev/dri`), поэтому не запускайте их одновременно с работающим сервисом percept (конфликт NPU). Артефакты лежат в `cache/<model>/`, переносимы между сборками

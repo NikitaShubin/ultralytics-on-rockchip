@@ -97,6 +97,9 @@ datasets/imagenet100.zip
 overclock/*.dtbo
 overclock/oc_state.conf
 
+# Собранные DT-оверлеи камер (исходники .dts в git, dtbo — make csi-dtbo)
+tools/dtbo/*.dtbo
+
 # OpenCode internal
 .opencode/
 
