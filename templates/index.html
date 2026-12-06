@@ -21,6 +21,18 @@ canvas { display: block; }
   background: rgba(0, 0, 0, .62); color: #0f0;
   font: 12px/1.4 monospace;
   box-shadow: 0 0 6px rgba(0, 255, 0, .25);
+  /* Полупрозрачна, чтобы не закрывать кадр; проявляется по наведению,
+     фокусу (клик/тап) или классу .expanded на тач-устройствах. */
+  opacity: .38;
+  transition: opacity .15s ease;
+}
+#cam-panel:hover,
+#cam-panel:focus-within,
+#cam-panel.expanded {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  #cam-panel { transition: none; }
 }
 #cam-panel select {
   max-width: 62vw; padding: 2px 4px;
@@ -189,6 +201,18 @@ camSelect.addEventListener('change', async () => {
 setInterval(() => {
   if (!camRestarting && document.activeElement !== camSelect) loadCameras();
 }, 10000);
+
+// Панель полупрозрачна по умолчанию. На десктопе её проявляет :hover и
+// :focus-within (CSS), на тач-устройствах hover нет — показываем по тапу,
+// а сворачиваем тапом мимо панели.
+const camPanel = document.getElementById('cam-panel');
+const noHover = window.matchMedia('(hover: none)');
+camPanel.addEventListener('pointerdown', () => {
+  if (noHover.matches) camPanel.classList.add('expanded');
+});
+document.addEventListener('pointerdown', (event) => {
+  if (!camPanel.contains(event.target)) camPanel.classList.remove('expanded');
+}, true);
 
 function fitCanvas() {
   // Вписать кадр в окно с сохранением пропорций (object-fit у canvas не работает)
