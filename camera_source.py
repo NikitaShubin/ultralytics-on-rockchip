@@ -788,14 +788,30 @@ def _subdev_set_fmt(dev: str, width: int, height: int) -> None:
 def _video_set_fmt(fd: int, width: int, height: int) -> None:
     """Поставить размер кадра узлу rkcif (S_FMT, тип capture-mplane).
 
-    Остальные поля (fourcc 'GB12', field) берутся из текущего формата: с
-    обнулённым pixelformat драйвер отвечает EINVAL.
+    Поле fourcc обязательно (с обнулённым pixelformat драйвер отвечает
+    EINVAL). Обычно узел уже отдаёт 12-битный Bayer и его достаточно
+    сохранить, но узел CAM2 по умолчанию открывается как 'GB10' (10 бит,
+    несовместим с распаковкой) — тогда явно ставим первый поддерживаемый
+    12-битный Bayer.
     """
     buf = bytearray(208)
     struct.pack_into('I', buf, 0, _V4L2_CAPTURE_MPLANE)
     fcntl.ioctl(fd, _VIDIOC_G_FMT, buf)
+    fourcc = buf[16:20].decode('ascii', 'replace').strip('\x00 ')
     struct.pack_into('II', buf, 8, width, height)
-    fcntl.ioctl(fd, _VIDIOC_S_FMT, buf)
+    if fourcc in _CSI_BAYER_CODES:
+        fcntl.ioctl(fd, _VIDIOC_S_FMT, buf)
+        return
+    last: OSError | None = None
+    for cand in ('RG12', 'GB12', 'BG12', 'BA12'):
+        struct.pack_into('II', buf, 8, width, height)
+        buf[16:20] = cand.encode('ascii')
+        try:
+            fcntl.ioctl(fd, _VIDIOC_S_FMT, buf)
+            return
+        except OSError as e:
+            last = e
+    raise last or OSError('ни один 12-битный формат не подошёл')
 
 
 class _CsiRawDevice:
