@@ -30,68 +30,83 @@
 
 ## Требования
 
-- Docker Engine, пользователь в группе `docker`
+- Docker Engine, пользователь в группе `docker` (проверка: `docker info` без `sudo`)
+- `sudo` — для `make rknn-setup` и `make csi-setup` (пишут в `/usr/lib`, `/boot`)
+- `dtc` (`device-tree-compiler`) — для сборки DT-оверлеев камер (`make csi-setup`)
 - `python3` (системный) — для оркестратора бенчмарка и скриптов установки
-  датасетов (`benchmark/benchmark.py`, `setup_datasets.py`, `stress_test.py`).
-  Тяжёлые зависимости (ultralytics, rknn-toolkit, torch) на хост ставить НЕ нужно —
-  всё выполняется в контейнерах.
+  датасетов (`benchmark/benchmark.py`, `setup_datasets.py`, `stress_test.py`,
+  `tools/setup_csi.sh`). Тяжёлые зависимости (ultralytics, rknn-toolkit, torch)
+  на хост ставить НЕ нужно — всё выполняется в контейнерах.
 - RK3588S с библиотеками NPU: `librknnrt.so`, `librknn_api.so`
+  (ставится/проверяется через `make rknn-setup`)
 - Камера: USB (MJPEG), GigE Vision (Basler) или MIPI CSI IMX415 (шлейф на CAM1/CAM2)
 
 ### Предустановка: RKNN Runtime (версия >= 2.3.2)
 
-Конвертер использует `rknn-toolkit2` v2.3.2 — хостовой runtime должен совпадать.
+Конвертер собирает RKNN тем же `rknn-toolkit2`, что и хостовой runtime
+(`librknnrt.so`), поэтому версии должны совпадать. Всё ставится одной командой:
 
-Проверка текущей версии:
 ```bash
-# Читает строки из бинарника и ищет номер версии
+make rknn-setup          # или ./tools/setup_rknn.sh
+make rknn-check          # только проверка, без изменений и sudo
+```
+
+Скрипт идемпотентен и сам вызывает `sudo`:
+
+- проверяет версию `/usr/lib/librknnrt.so` и обновляет её только если она
+  старше минимальной (`RKNN_MIN_VERSION`, по умолчанию 2.3.2);
+- ставит `/usr/bin/rknn_server` и создаёт systemd-юнит `rknn_server.service`
+  (`enable --now`), чтобы NPU-runtime поднимался после перезагрузки;
+- проверяет наличие `/usr/lib/librknn_api.so` (он приходит с пакетом вендора);
+- перед заменой делает бэкап `*.bak-rknn-<дата>`.
+
+Полезные варианты:
+
+```bash
+./tools/setup_rknn.sh --force        # переустановить библиотеку и сервер
+./tools/setup_rknn.sh --no-service   # только библиотеки, без systemd
+./tools/setup_rknn.sh --uninstall    # снять юнит и вернуть последний бэкап
+```
+
+Проверка вручную (то же, что делает `make rknn-check`):
+
+```bash
 strings /usr/lib/librknnrt.so | grep "librknnrt version"
+systemctl is-enabled rknn_server
+pgrep -la rknn_server
 ```
 
-Обновление (требуется root):
+## Первичный запуск (с нуля)
+
+Порядок важен: камеры на шлейфах появляются только после DT-оверлеев и
+перезагрузки, а до первой сборки образа `percept-percept:latest` ещё нет.
+
 ```bash
-# 1. Остановить rknn_server, если запущен (без ошибки если не запущен)
-pgrep -x rknn_server && kill $(pgrep -x rknn_server) || true
+# 1. Docker без sudo (один раз; после — перезайти в сессию)
+sudo usermod -aG docker "$USER"
+newgrp docker
+sudo systemctl enable --now docker     # автозапуск контейнеров после ребута
+docker info                     # не должно быть permission denied
 
-# 2. Бэкап текущего runtime перед заменой
-sudo cp /usr/lib/librknnrt.so /usr/lib/librknnrt.so.bak
+# 2. NPU runtime (librknnrt + rknn_server + systemd)
+make rknn-setup
 
-# 3. Скачать свежий librknnrt.so (библиотека NPU runtime)
-curl -sL -o /tmp/librknnrt.so \
-  "https://raw.githubusercontent.com/airockchip/rknn-toolkit2/master/rknpu2/runtime/Linux/librknn_api/aarch64/librknnrt.so"
+# 3. Камеры на шлейфах (если используются): dtbo + overlays=
+make csi-setup
+# перезагрузить плату; если камера не появилась — полное выключение/включение
+make csi-check                  # драйвер imx415 + media-граф + /dev/video*
 
-# 4. Скачать свежий rknn_server (демон для NPU)
-curl -sL -o /tmp/rknn_server \
-  "https://raw.githubusercontent.com/airockchip/rknn-toolkit2/master/rknpu2/runtime/Linux/rknn_server/aarch64/usr/bin/rknn_server"
-
-# 5. Заменить библиотеку (требует root, так как файл в /usr/lib)
-sudo cp /tmp/librknnrt.so /usr/lib/librknnrt.so
-
-# 6. Заменить бинарник сервера (требует root)
-sudo cp /tmp/rknn_server /usr/bin/rknn_server
-
-# 7. Сделать бинарник исполняемым
-sudo chmod +x /usr/bin/rknn_server
-
-# 8. Запустить rknn_server в фоне (NPU будет доступна для инференса)
-rknn_server &
+# 4. Модель и сервис (при первом запуске соберёт образ и сконвертирует RKNN)
+./deploy.sh yolo26n-seg
 ```
 
-Откат:
-```bash
-# Остановить текущий rknn_server
-pgrep -x rknn_server && kill $(pgrep -x rknn_server) || true
-
-# Восстановить бэкап библиотеки
-sudo cp /usr/lib/librknnrt.so.bak /usr/lib/librknnrt.so
-
-# Запустить восстановленный rknn_server
-rknn_server &
-```
+Выбор камеры (CAM1/CAM2), модели и поворота — в меню **⚙** веб-интерфейса:
+`http://<host>:5000/`. Значения пишутся в `.env` и переживают `docker restart`.
 
 ## Быстрый старт
 
-**Перед первым запуском** необходимо сконвертировать модель:
+Если окружение уже подготовлено (Docker, RKNN runtime, камеры), модель
+конвертируется и запускается одной командой:
 
 ```bash
 # FP16 — быстрый старт, без калибровки и скачивания датасетов
@@ -137,26 +152,17 @@ sudo systemctl enable docker
 
 ### RKNN Server
 
-Создать юнит `/etc/systemd/system/rknn_server.service`:
+Юнит `/etc/systemd/system/rknn_server.service` создаёт и включает сам
+`make rknn-setup` (идемпотентно, с `enable --now`):
 
 ```bash
-sudo tee /etc/systemd/system/rknn_server.service << 'EOF'
-[Unit]
-Description=RKNN Server (NPU runtime)
-After=network.target
+make rknn-setup
+```
 
-[Service]
-Type=simple
-ExecStart=/usr/bin/rknn_server
-Restart=on-failure
-RestartSec=3
+Если юнит не нужен (например, используется только локальный `rknnlite`):
 
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo systemctl daemon-reload
-sudo systemctl enable rknn_server
+```bash
+./tools/setup_rknn.sh --no-service
 ```
 
 ### Проверка
@@ -232,13 +238,19 @@ CSI-узлы `rkcif`, USB/V4L2 с `/dev/v4l/by-id`, GigE через pypylon). В
 поднимается нашими DT-оверлеями (`tools/dtbo/*.dts`).
 
 ```bash
-make csi-dtbo      # собрать dtbo на хосте (в образе сервиса нет dtc)
-make csi-enable    # установить dtbo + overlays= (с бэкапом), нужна перезагрузка
+make csi-setup     # dtbo + overlays= (бэкап env), потом перезагрузить плату
 make csi-check     # после загрузки: драйвер imx415 + media-граф + узел rkcif
 make csi-status    # состояние: overlays=, csi2-dphy, узлы, обе камеры
 make csi-probe     # отладка шлейфа: i2c 0x1a, chip id, GPIO PDN/RST, dmesg
 make csi-probe CSI_PROBE_ARGS='--watch 2'   # живой детектор: шевелим шлейф
 ```
+
+Это те же команды, что `./tools/setup_csi.sh enable|check|status|probe`.
+Скрипт работает **на хосте** (стандартная библиотека Python + `sudo`) и
+поэтому не требует собранного образа `percept-percept:latest`: раньше
+`make csi-enable` запускался в контейнере, которого на чистой системе ещё
+нет, и настройка камеры упиралась в `permission denied docker.sock`.
+`make csi-dtbo` отдельно нужен только если хочется пересобрать `.dtbo`.
 
 Итоговая строка в `/boot/orangepiEnv.txt` (порядок важен — наши оверлеи последними):
 
@@ -276,6 +288,26 @@ overlays=opi5pro-cam1 opi5pro-cam2 imx415-cam1 imx415-cam2
   обесточивает сенсор, поэтому chip id может не читаться — это норма.
 
 Подробности по оверлеям и GPIO — `tools/dtbo/README.md`.
+
+## Если не работает (первый запуск)
+
+| Симптом | Причина и лечение |
+|---------|-------------------|
+| `permission denied ... /var/run/docker.sock` | нет группы `docker`: `sudo usermod -aG docker "$USER"` + `newgrp docker` (или перезайти) |
+| `make csi-*` падал на `percept-percept:latest` | старое поведение (контейнер); теперь камеры настраиваются на хосте через `make csi-setup` |
+| `overlays=` НЕ ЗАДАНЫ, `csi2-dphy*` = disabled | `make csi-setup` → перезагрузка; при «залипшем» PDN — полное выключение/включение |
+| после перезагрузки нет `/dev/media*` и `stream_cif` | `make csi-check` / `make csi-probe`: шлейф, ориентация, питание |
+| `imx415 ... Unexpected sensor id(000000)` | шлейф не до упора / перевёрнут / «залипший» PDN (полное выключение) |
+| в меню **⚙** нет камер | проверьте `/cameras`; CSI-узлы появляются только после оверлеев, USB — после `CAM_MODE=usb`/`auto` |
+| `no such file: /usr/lib/librknnrt.so` | `make rknn-setup` |
+| сервис не вернулся после перезагрузки | `sudo systemctl enable docker`, `make rknn-setup` (юнит rknn_server) |
+
+Проверка источника камеры и модели в работающем сервисе:
+
+```bash
+curl -s http://localhost:5000/settings | python3 -m json.tool
+curl -s http://localhost:5000/objects  | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("source"), d.get("model"), d.get("fps"))'
+```
 
 ## Ориентация кадра
 

@@ -1,13 +1,19 @@
-.PHONY: bench bench-pilot bench-model report csi-dtbo csi-status csi-enable csi-check csi-probe
+.PHONY: bench bench-pilot bench-model report rknn-setup rknn-check \
+	csi-dtbo csi-setup csi-status csi-enable csi-check csi-probe
+
+# RKNN runtime на хосте: librknnrt.so + rknn_server + systemd-юнит.
+# Скрипт идемпотентен и сам вызывает sudo; --check не требует root.
+rknn-setup:
+	./tools/setup_rknn.sh
+
+rknn-check:
+	./tools/setup_rknn.sh --check
 
 # MIPI CSI-камеры (Orange Pi 5 Pro): модули IMX415 на CAM1/CAM2.
-# Запуск в privileged-контейнере: /boot пишется от root (sudo на хосте
-# не нужен). /proc/device-tree — общий с ядром, /dev и /sys — с хоста,
-# tools/ смонтирован read-only (готовые dtbo + скрипт диагностики).
-CSI_DOCKER = docker run --rm --privileged \
-	-v /boot:/boot -v /dev:/dev -v /sys/module:/sys/module:ro \
-	-v "$(CURDIR)/tools:/tools:ro" \
-	--entrypoint python3 percept-percept:latest /tools/csi_cameras.py
+# Скрипт работает на ХОСТЕ (stdlib Python + sudo): настройка камер не
+# зависит от собранного образа percept-percept:latest и работает сразу
+# после клонирования. Иначе получался замкнутый круг: образ нужен камере,
+# а собрать его без Docker-группы нельзя.
 
 # Сборка НАШИХ dtbo на хосте (в образе сервиса нет dtc). Оверлеи
 # tools/dtbo/rk3588-imx415-cam{1,2}.dts переописывают узел OV на IMX415.
@@ -19,24 +25,28 @@ tools/dtbo/%.dtbo: tools/dtbo/%.dts
 
 csi-dtbo: $(CSI_DTBO)
 
+# Установить dtbo + overlays= и показать состояние (одна команда).
+csi-setup:
+	./tools/setup_csi.sh enable
+
 # Текущее состояние: плата, overlays=, csi2-dphy, media-граф, камеры.
 csi-status:
-	$(CSI_DOCKER) status
+	./tools/setup_csi.sh status
 
 # Установить dtbo из tools/dtbo и прописать overlays= (с бэкапом env);
 # применяются только после перезагрузки (при залипшем PDN — полное выключение).
-csi-enable: csi-dtbo
-	$(CSI_DOCKER) enable
+csi-enable:
+	./tools/setup_csi.sh enable
 
 # Проверка после перезагрузки: драйвер imx415, media-граф, узел rkcif.
 csi-check:
-	$(CSI_DOCKER) check
+	./tools/setup_csi.sh check
 
 # Отладка шлейфа: i2c 0x1a (EBUSY = живой), chip id, GPIO PDN/RST, dmesg.
 # Живой детектор: make csi-probe CSI_PROBE_ARGS='--watch 2'
 CSI_PROBE_ARGS ?=
 csi-probe:
-	$(CSI_DOCKER) probe $(CSI_PROBE_ARGS)
+	./tools/setup_csi.sh probe $(CSI_PROBE_ARGS)
 
 
 # Полный прогон всех моделей из benchmark/results (convert+validate+bench+eval)

@@ -24,15 +24,16 @@ overlays=opi5pro-cam1 opi5pro-cam2 imx415-cam1 imx415-cam2
 ## Сборка и установка (одной командой)
 
 ```sh
-make csi-dtbo      # dtc на хосте: tools/dtbo/*.dts → tools/dtbo/*.dtbo
-make csi-enable    # копирует dtbo в /boot, прописывает overlays= (с бэкапом)
+make csi-setup     # собрать dtbo + установить в /boot + overlays= (с бэкапом)
 # перезагрузить плату; если камера не появилась — полное выключение/включение
 make csi-check     # после загрузки: драйвер imx415 + media-граф + узел rkcif
 ```
 
-Сборка — только на хосте: в образе сервиса нет `dtc`, поэтому готовые `.dtbo`
-попадают в privileged-контейнер через смонтированный `tools/` (read-only), а
-`csi-enable` копирует их в `/boot`.
+Всю работу делает `./tools/setup_csi.sh` **на хосте** (Python stdlib + sudo):
+сборка `.dtbo` через `dtc`, копирование в `/boot/dtb/rockchip/overlay/`,
+правка `overlays=` в `/boot/orangepiEnv.txt`. Собранный Docker-образ для
+настройки камер больше не нужен (раньше `csi-enable` запускался в
+`percept-percept:latest`, которого на чистой системе ещё нет).
 
 Проверить, что оверлеи применяются поверх базового DTB (необязательно):
 

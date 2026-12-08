@@ -14,11 +14,8 @@ set -e
 
 cd "$(dirname "$0")"
 
-# Docker создаёт mount-точки от root, если их нет.
-# Создаём заранее, чтобы монтировались user-owned директории.
-ensure_mountpoints() {
-    mkdir -p datasets/coco_val2017 datasets/dotav1 datasets/cityscapes datasets/imagenet model cache
-}
+# Общие проверки окружения (Docker, RKNN, mount-точки).
+source tools/preflight.sh
 
 MODEL="${1:-}"
 FULL_TEST=false
@@ -34,6 +31,12 @@ for arg in "$@"; do
         --full-test)    FULL_TEST=true ;;
     esac
 done
+
+# Проверки окружения — до скачивания датасетов/конвертации.
+docker_ready
+if [ "$QUANTIZE" != "onnx" ]; then
+    rknn_ready
+fi
 
 # Определить нужный датасет по имени модели
 detect_dataset() {

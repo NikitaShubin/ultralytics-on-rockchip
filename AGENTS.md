@@ -57,6 +57,16 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
 (2026-12-06, история в git). Текущее состояние — этот файл (`AGENTS.md`).
 
 ### Инфраструктура
+- **Первичная подготовка хоста — двумя скриптами (2026-12-08)**: `make rknn-setup` →
+  `tools/setup_rknn.sh` (идемпотентно: версия `/usr/lib/librknnrt.so` vs `RKNN_MIN_VERSION` 2.3.2,
+  бэкап `*.bak-rknn-<ts>`, `/usr/bin/rknn_server`, systemd-юнит `rknn_server.service` с
+  `enable --now`; флаги `--check/--force/--no-service/--uninstall`), `make csi-setup` →
+  `tools/setup_csi.sh` (сборка `tools/dtbo/*.dtbo` через `dtc` + `python3 tools/csi_cameras.py enable`
+  ПОД SUDO НА ХОСТЕ, без Docker-образа). Проверки окружения общие: `tools/preflight.sh`
+  (`docker_ready`/`rknn_ready`/`ensure_mountpoints`) подключается из `deploy.sh` и `start.sh`.
+  Причина появления: на чистой плате `make csi-enable` запускался в `percept-percept:latest`,
+  которого до первой сборки нет, а сборка требовала группы `docker` → замкнутый круг.
+  Заодно `sudo systemctl enable docker` (демон был `disabled`, контейнеры не поднимались после ребута).
 - **convert-образ = НАДСТРОЙКА над percept-percept:latest (2026-08-09)**: `convert/Dockerfile` теперь
   `FROM percept-percept:latest` (а не `python:3.11-slim`) → наследует rknn-toolkit-lite2, cv2/numpy, ffmpeg,
   тот же python 3.11; сверху добавляются ТОЛЬКО тестовые зависимости (ultralytics, rknn-toolkit2, onnxruntime,
@@ -488,14 +498,15 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
   не отвечает), `/dev/mediaN` и `/dev/videoN` не создаются. Оверлей `rk3588-opi5pro-cam1/2`
   включает i2c/MIPI/rkcif/rkisp и разъёмы камер — после перезагрузки ядро само поднимает
   сенсор и создаёт V4L2-узлы.
-- **`tools/csi_cameras.py`** + `make csi-status|csi-enable|csi-check|csi-probe` —
+- **`tools/csi_cameras.py`** + `make csi-status|csi-setup|csi-enable|csi-check|csi-probe` —
   идемпотентная реконфигурация: `status` (плата, `overlays=`, `csi2-dphy*`, `/dev`, драйверы),
-  `enable` (добавляет `overlays=opi5pro-cam1 opi5pro-cam2` в `/boot/orangepiEnv.txt`
-  с бэкапом `.bak-csi-<ts>`), `check` (после ребута: сенсоры + V4L2-узлы),
+  `enable` (добавляет `overlays=opi5pro-cam1 opi5pro-cam2 imx415-cam1 imx415-cam2` в
+  `/boot/orangepiEnv.txt` с бэкапом `.bak-csi-<ts>`), `check` (после ребута: сенсоры + V4L2-узлы),
   `probe` (отладка шлейфа: скан шин камер, `bind` драйвера, хвост dmesg, вердикт;
   `CSI_PROBE_ARGS='--watch 2'` — живой детектор: шевелишь шлейф и видишь ACK на экране).
-  Запуск через privileged-контейнер (`-v /boot:/boot -v /dev:/dev -v /sys/module:/sys/module:ro`) —
-  sudo на хосте не нужен, `/proc/device-tree` общий с ядром.
+  **Запуск на ХОСТЕ через `tools/setup_csi.sh` (sudo, Python stdlib)** — раньше это был
+  privileged-контейнер `percept-percept:latest`, что ломало первый запуск: образа на чистой
+  машине ещё нет, а docker-группы у пользователя нет → замкнутый круг. Контейнер больше не нужен.
 - **БАГ i2c-пробы (исправлен 2026-12-05)**: `i2c_probe()` делал `os.write(fd, b'')`
   (zero-length write = «SMBus Quick»), но ядро для `count == 0` возвращает 0 **не выполняя
   транзакцию** → проба ВСЕГДА давала «устройства нет» (проверка на i2c-9/HDMI DDC, который ACK'ает
@@ -861,6 +872,11 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
 выполнены, а generated-постпроцесс проверяется фазами eval/3-way на всех 111 моделях.
 
 ### Relevant Files
+- `tools/setup_rknn.sh` — установка/проверка RKNN runtime на хосте (`make rknn-setup|rknn-check`):
+  версия librknnrt, бэкап, rknn_server, systemd-юнит; `tools/setup_csi.sh` — обёртка над
+  `tools/csi_cameras.py` (`make csi-setup|status|enable|check|probe`), работает на хосте без Docker;
+  `tools/preflight.sh` — общие проверки `docker_ready`/`rknn_ready`/`ensure_mountpoints`
+  (source из `deploy.sh`/`start.sh`)
 - `tools/csi_cameras.py` — MIPI CSI IMX415: status/enable/check/probe (`make csi-*`);
   `tools/dtbo/` — исходники оверлеев + README (сборка `make csi-dtbo`)
 - `camera_control.py` — список камер для вебморды (`/cameras`), разбор/валидация выбора,
