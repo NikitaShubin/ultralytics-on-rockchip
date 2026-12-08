@@ -112,7 +112,8 @@ class VideoLoop:
                     self._tracker.embedder = ReidEngine()
                     log.info('ReID: подключён (osnet, NPU-RKNN)')
                 except Exception as exc:
-                    log.error('ReID не подключен (работаем без него): %s', exc)
+                    log.warning('ReID не подключён (работаем без него): %s', exc)
+                    log.warning('  модель ReID: make reid-setup; отключить: TRACKER_REID=off')
         self._running = True
         while self._running:
             if not self._cam.open():

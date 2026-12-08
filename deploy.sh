@@ -97,9 +97,22 @@ fi
 if [ -n "$MODEL" ]; then
     ensure_mountpoints
     echo "=== Конвертация $MODEL (квантизация: $QUANTIZE) ==="
+    # Конвертер наследует образ сервиса (FROM percept-percept:latest): на
+    # чистой плате его ещё нет, а `docker compose run` базовый образ не соберёт.
+    if ! docker image inspect percept-percept:latest >/dev/null 2>&1; then
+        echo "=== Первая сборка образа сервиса (нужен конвертеру) ==="
+        docker compose build percept
+    fi
     cd convert
-    docker compose run --rm convert "$MODEL" --"$QUANTIZE"
+    docker compose run --rm --build convert "$MODEL" --"$QUANTIZE"
     cd ..
+    # Контейнер работает от root: model/ останется root-owned, и его нельзя
+    # будет править с хоста. Возвращаем владельца (тем же образом, без sudo).
+    if [ -O model ] && [ -n "$(find model -maxdepth 1 -user root -print -quit 2>/dev/null)" ]; then
+        docker compose -f convert/docker-compose.yml run --rm \
+            --entrypoint chown convert -R "$(id -u):$(id -g)" /app/convert/model \
+            >/dev/null 2>&1 || true
+    fi
 fi
 
 # Проверка наличия модели

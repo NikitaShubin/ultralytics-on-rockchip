@@ -155,7 +155,8 @@ class ReidEngine:
                             break
                 if found is None:
                     raise FileNotFoundError(
-                        f'нет RKNN-кандидатов в {base} (! or документация reid_market.py)')
+                        f'нет RKNN-модели ReID в {base} '
+                        f'(соберите: make reid-setup — convert/reid_market.py)')
                 rknn_path, layout = found
                 self._nchw = (layout != 'nhwc')
                 self._rk = _mod(verbose=False)

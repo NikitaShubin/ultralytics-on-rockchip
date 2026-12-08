@@ -57,6 +57,22 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
 (2026-12-06, история в git). Текущее состояние — этот файл (`AGENTS.md`).
 
 ### Инфраструктура
+- **`setup_all.sh` — подготовка чистой платы одной командой (2026-12-08)**: `sudo ./setup_all.sh`
+  (`make setup`) = 4 идемпотентных шага: (1) пакеты `curl`/`dtc`, Docker (`docker.io`+
+  `docker-compose-v2`, фолбэк `docker-ce`+`docker-compose-plugin`) + `systemctl enable --now docker`
+  + пользователь в группе `docker`; (2) `tools/setup_rknn.sh`; (3) `tools/setup_csi.sh enable`
+  (на не-Orange Pi пропускается, перезагрузка требуется только если узлов `/dev/media*` ещё нет);
+  (4) образы percept + converter. Модель НЕ конвертируется (это делает `./deploy.sh <модель>`
+  после перезагрузки). Флаги `--reboot/--no-csi/--csi-dev/--skip-images`; `ORIG_ARGS` сохраняются
+  перед разбором, иначе `exec sudo -E bash "$0" "$@"` терял аргументы. `.env`, созданный под
+  root, chown'ится на `SUDO_USER`.
+- **Грабли сети (2026-12-08): HTTP/1.1 режется, HTTP/2 — нет.** На этой плате `pip` (HTTP/1.1)
+  качал `torch` 483 МБ со скоростью ~0.1 МБ/с (полтора часа, сборка `percept-converter`
+  висела), `curl` с HTTP/2 — 9–11 МБ/с (проверено: `curl --http1.1` 88 кБ/с против
+  `--http2` 10 МБ/с на одном URL). **Фикс: `convert/Dockerfile` ставит зависимости через
+  `uv pip install --system --no-cache`** (uv уже в percept-образе, качает по HTTP/2) —
+  весь набор (torch/torchvision/ultralytics/rknn-toolkit2/onnxruntime) скачался за ~60 с.
+  Вывод для любых будущих загрузок на этой плате: не `pip`/`urllib`, а `uv` или `curl`.
 - **Первичная подготовка хоста — двумя скриптами (2026-12-08)**: `make rknn-setup` →
   `tools/setup_rknn.sh` (идемпотентно: версия `/usr/lib/librknnrt.so` vs `RKNN_MIN_VERSION` 2.3.2,
   бэкап `*.bak-rknn-<ts>`, `/usr/bin/rknn_server`, systemd-юнит `rknn_server.service` с
@@ -872,6 +888,9 @@ RKNN-деплой (fp16/int8/int8-calib) работает и используе�
 выполнены, а generated-постпроцесс проверяется фазами eval/3-way на всех 111 моделях.
 
 ### Relevant Files
+- `setup_all.sh` (`make setup`) — подготовка чистой платы: Docker + группа docker, RKNN runtime,
+  DT-оверлеи CSI, образы percept/converter; после `sudo reboot` → `./deploy.sh <модель>`;
+  `convert/Dockerfile` ставит зависимости через `uv` (HTTP/2), а не `pip`
 - `tools/setup_rknn.sh` — установка/проверка RKNN runtime на хосте (`make rknn-setup|rknn-check`):
   версия librknnrt, бэкап, rknn_server, systemd-юнит; `tools/setup_csi.sh` — обёртка над
   `tools/csi_cameras.py` (`make csi-setup|status|enable|check|probe`), работает на хосте без Docker;

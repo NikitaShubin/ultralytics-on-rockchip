@@ -1,5 +1,10 @@
-.PHONY: bench bench-pilot bench-model report rknn-setup rknn-check \
+.PHONY: setup bench bench-pilot bench-model report rknn-setup rknn-check reid-setup \
 	csi-dtbo csi-setup csi-status csi-enable csi-check csi-probe
+
+# Полная подготовка чистой платы одной командой (нужен root, скрипт сам
+# вызовет sudo). После неё — перезагрузка, затем ./deploy.sh <модель>.
+setup:
+	./setup_all.sh
 
 # RKNN runtime на хосте: librknnrt.so + rknn_server + systemd-юнит.
 # Скрипт идемпотентен и сам вызывает sudo; --check не требует root.
@@ -8,6 +13,16 @@ rknn-setup:
 
 rknn-check:
 	./tools/setup_rknn.sh --check
+
+# ReID-модель трекера (osnet_x1_0_market, int8 NPU): скачивание чекпоинта
+# и калибровочных картинок + конвертация в model/reid/. Без неё трекер
+# работает без ReID (TRACKER_REID=on просто логирует предупреждение).
+reid-setup:
+	docker compose -f convert/docker-compose.yml run --rm \
+		--entrypoint python3 convert /app/convert/reid_market.py
+	# Контейнер root: возвращаем владельца, иначе model/reid не поправить.
+	-docker compose -f convert/docker-compose.yml run --rm \
+		--entrypoint chown convert -R "$(shell id -u):$(shell id -g)" /app/convert/model/reid
 
 # MIPI CSI-камеры (Orange Pi 5 Pro): модули IMX415 на CAM1/CAM2.
 # Скрипт работает на ХОСТЕ (stdlib Python + sudo): настройка камер не

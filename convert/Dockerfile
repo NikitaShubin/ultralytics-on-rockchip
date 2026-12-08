@@ -3,7 +3,7 @@
 # тестовые зависимости (ultralytics, pycocotools, onnxruntime, rknn-toolkit2).
 FROM percept-percept:latest
 
-# pypi.org (Fastly SNI) в этой сети блокируется — pip ходит через зеркало.
+# pypi.org (Fastly SNI) в этой сети блокируется — ставим через зеркало.
 ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 ENV PIP_INDEX_URL=${PIP_INDEX_URL} UV_INDEX_URL=${PIP_INDEX_URL}
 
@@ -12,7 +12,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libgl1 libglib2.0-0 && \
     rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir \
+# uv, а не pip: в этой сети HTTP/1.1-загрузки (pip) режутся до ~0.1 МБ/с,
+# а uv качает по HTTP/2 (~10 МБ/с) — torch 460 МБ приходит за минуту вместо
+# полутора часов. uv уже есть в базовом образе (см. Dockerfile сервиса).
+RUN uv pip install --system --no-cache \
     ultralytics \
     rknn-toolkit2 \
     onnxruntime \
