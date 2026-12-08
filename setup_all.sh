@@ -65,7 +65,10 @@ esac
 # --- root и владелец репозитория ------------------------------------------
 if [ "$(id -u)" -ne 0 ]; then
     echo "==> нужны права root, перезапуск через sudo"
-    exec sudo -E bash "$0" "${ORIG_ARGS[@]}"
+    # Без -E: иначе HOME остаётся пользовательским, и docker build от root
+    # создаёт root-owned ~/.docker/buildx/current — после этого сборки
+    # пользователя падают с «permission denied».
+    exec sudo bash "$ROOT/setup_all.sh" "${ORIG_ARGS[@]}"
 fi
 
 # Пользователь, которого добавляем в группу docker (и чьи файлы не трогаем).
@@ -232,6 +235,14 @@ fi
 if [ "$REBOOT_NEEDED" -eq 1 ]; then
     echo
     echo "Камеры на шлейфах: оверлеи прописаны, нужна перезагрузка."
+fi
+
+# Запуск через `sudo -E` (HOME остаётся пользовательским) оставляет root-owned
+# ~/.docker/buildx/current, после чего сборки пользователя падают с
+# «permission denied». Возвращаем владельца.
+if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ] \
+   && [ "$(stat -c %U "$HOME" 2>/dev/null)" = "$SUDO_USER" ] && [ -d "$HOME/.docker" ]; then
+    chown -R "$SUDO_USER":"$SUDO_USER" "$HOME/.docker" 2>/dev/null || true
 fi
 
 if [ "$DO_REBOOT" -eq 1 ]; then
