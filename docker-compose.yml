@@ -31,6 +31,7 @@ services:
       - ./camera_control.py:/app/camera_control.py
       - ./model_control.py:/app/model_control.py
       - ./env_file.py:/app/env_file.py
+      - ./image_tuning.py:/app/image_tuning.py
       - ./video_loop.py:/app/video_loop.py
       - ./tracker.py:/app/tracker.py
       - ./reid.py:/app/reid.py
@@ -90,6 +91,31 @@ services:
       - CAM_ROTATE=${CAM_ROTATE:-0}
       # Отражение кадра перед инференсом: пусто/h/v/hv (зеркальная камера).
       - CAM_FLIP=${CAM_FLIP:-}
+      # Живые настройки изображения (меняются из веб-меню без перезапуска):
+      # баланс белого, матрица цвета, тон, насыщенность, детализация.
+      - CAM_WB=${CAM_WB:-auto}
+      - CAM_WB_R=${CAM_WB_R:-1}
+      - CAM_WB_G=${CAM_WB_G:-1}
+      - CAM_WB_B=${CAM_WB_B:-1}
+      - CAM_WB_TINT=${CAM_WB_TINT:-0}
+      # Сила авто-баланса 0..100: доля «серого мира» в оценке (0 — только
+      # нейтральные поверхности, 100 — средний цвет кадра).
+      - CAM_WB_MIX=${CAM_WB_MIX:-50}
+      # Нейтрализация светов 0..100 %: гасит цветной оттенок ярких участков.
+      - CAM_HL_NEUTRAL=${CAM_HL_NEUTRAL:-0}
+      - CAM_CCM=${CAM_CCM:-none}
+      - CAM_CCM_MATRIX=${CAM_CCM_MATRIX:-}
+      - CAM_EXPOSURE_EV=${CAM_EXPOSURE_EV:-0}
+      - CAM_CSI_AE_METER=${CAM_CSI_AE_METER:-average}
+      - CAM_CSI_AE_LOCK=${CAM_CSI_AE_LOCK:-off}
+      - CAM_SATURATION=${CAM_SATURATION:-1}
+      - CAM_HUE=${CAM_HUE:-0}
+      - CAM_GAMMA=${CAM_GAMMA:-1}
+      - CAM_CONTRAST=${CAM_CONTRAST:-1}
+      - CAM_BRIGHTNESS=${CAM_BRIGHTNESS:-0}
+      - CAM_BLACK_LEVEL=${CAM_BLACK_LEVEL:-0}
+      - CAM_DENOISE=${CAM_DENOISE:-0}
+      - CAM_SHARPEN=${CAM_SHARPEN:-0}
       # .env, который правит веб-интерфейс при смене камеры (см. ./:/host).
       - PERCEPT_ENV_FILE=/host/.env
       - TEST_MODE=${TEST_MODE:-1}

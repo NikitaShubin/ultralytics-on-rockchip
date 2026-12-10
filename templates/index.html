@@ -1,133 +1,307 @@
 <!DOCTYPE html>
-<html>
+<html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>webcam</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='40' fill='none' stroke='%230f0' stroke-width='6'/><circle cx='50' cy='50' r='18' fill='%230f0'/></svg>">
+<title>Камера</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><circle cx='50' cy='50' r='38' fill='none' stroke='%23ffb454' stroke-width='7'/><circle cx='50' cy='50' r='15' fill='%23ffb454'/></svg>">
 <style>
+:root {
+  --bg: #08090b;
+  --surface: #14161b;
+  --surface-2: #1b1e25;
+  --surface-3: #232730;
+  --border: #2c313c;
+  --border-strong: #3b4150;
+  --text: #e9ecf1;
+  --muted: #98a1b2;
+  --accent: #ffb454;
+  --accent-soft: rgba(255, 180, 84, .14);
+  --accent-ink: #1d1407;
+  --ok: #6fd69b;
+  --warn: #ffd479;
+  --err: #ff7b7b;
+  --focus: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+  --radius: 12px;
+  --font: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
 * { margin: 0; padding: 0; box-sizing: border-box; }
-html, body { width: 100%; height: 100%; overflow: hidden; background: #000; display: flex; align-items: center; justify-content: center; }
+html, body { width: 100%; height: 100%; overflow: hidden; background: var(--bg); }
+body {
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font); color: var(--text);
+  -webkit-font-smoothing: antialiased;
+}
 canvas { display: block; }
-#info {
-  position: fixed; bottom: 8px; left: 8px; color: #0f0;
-  font: 13px/1.4 monospace; pointer-events: none;
-  text-shadow: 0 0 4px #000;
-}
-#gear {
-  position: fixed; top: 8px; right: 8px; z-index: 20;
-  width: 36px; height: 36px; padding: 0;
-  background: rgba(0, 0, 0, .62); color: #0f0;
-  border: 1px solid #0f0; border-radius: 50%;
-  font: 20px/1 monospace; cursor: pointer;
-  box-shadow: 0 0 6px rgba(0, 255, 0, .25);
-  /* Полупрозрачна, чтобы не закрывать кадр; проявляется по наведению/фокусу. */
-  opacity: .38;
-  transition: opacity .15s ease, transform .15s ease;
-}
-#gear:hover, #gear:focus-visible, #gear.open { opacity: 1; }
-#gear.open { transform: rotate(45deg); }
 
-#settings {
-  position: fixed; inset: 0; z-index: 30;
-  display: none; align-items: center; justify-content: center;
-  padding: 12px; background: rgba(0, 0, 0, .55);
+/* --- статус кадра --- */
+#info {
+  position: fixed; left: 12px; bottom: 12px; z-index: 5;
+  display: flex; gap: 10px; align-items: center;
+  padding: 6px 11px; border-radius: 8px;
+  background: rgba(10, 11, 14, .62); border: 1px solid rgba(255, 255, 255, .08);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+  color: var(--text); font: 12px/1.3 var(--font);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none; opacity: .9;
 }
-#settings.open { display: flex; }
-#settings-card {
-  width: min(470px, 100%); max-height: calc(100vh - 24px); overflow: auto;
-  padding: 12px 14px;
-  background: rgba(8, 12, 8, .96); color: #0f0;
-  border: 1px solid #0f0; border-radius: 6px;
-  box-shadow: 0 0 18px rgba(0, 255, 0, .35);
-  font: 13px/1.45 monospace;
+#info .dim { color: var(--muted); }
+#info .sep { width: 1px; height: 12px; background: rgba(255, 255, 255, .14); }
+
+/* --- шестерёнка --- */
+#gear {
+  position: fixed; top: 12px; right: 12px; z-index: 20;
+  width: 40px; height: 40px; display: grid; place-items: center;
+  background: rgba(10, 11, 14, .55); color: var(--text);
+  border: 1px solid rgba(255, 255, 255, .14); border-radius: 50%;
+  cursor: pointer; opacity: .42;
+  transition: opacity .16s ease, background .16s ease, transform .16s ease;
 }
-#settings-card h2 {
-  margin-bottom: 10px; font-size: 15px; font-weight: normal;
-  letter-spacing: .08em;
+#gear svg { width: 20px; height: 20px; }
+#gear:hover, #gear:focus-visible, #gear.open { opacity: 1; background: rgba(20, 22, 27, .9); }
+#gear:focus-visible { outline: none; box-shadow: var(--focus); }
+#gear.open { transform: rotate(35deg); border-color: var(--accent); color: var(--accent); }
+
+/* --- окно настроек --- */
+dialog#settings {
+  width: min(680px, calc(100vw - 24px));
+  max-height: min(86vh, 820px);
+  padding: 0; border: 1px solid var(--border-strong);
+  border-radius: var(--radius); background: var(--surface);
+  color: var(--text); box-shadow: 0 24px 70px rgba(0, 0, 0, .6);
+  overflow: hidden;
 }
-.set-row {
-  display: grid; grid-template-columns: 92px 1fr;
-  gap: 8px; align-items: center; margin-bottom: 9px;
+dialog#settings::backdrop {
+  background: rgba(4, 5, 8, .7);
+  backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px);
 }
-.set-row > label { color: #8f8; }
-.set-row select {
-  width: 100%; min-width: 0; padding: 3px 5px;
-  background: #111; color: #0f0; border: 1px solid #0f0;
-  border-radius: 3px; font: inherit;
+dialog#settings[open] { display: flex; flex-direction: column; animation: pop .18s ease-out; }
+@keyframes pop { from { opacity: 0; transform: translateY(6px) scale(.99); } }
+
+.sheet-head {
+  display: flex; align-items: center; gap: 12px;
+  padding: 15px 18px 0;
 }
-.set-row select:disabled { opacity: .6; }
+.sheet-head h2 { font-size: 15px; font-weight: 600; letter-spacing: .01em; }
+.sheet-head .sub { color: var(--muted); font-size: 12px; }
+.sheet-close {
+  margin-left: auto; width: 30px; height: 30px; display: grid; place-items: center;
+  border: 1px solid transparent; border-radius: 8px; background: transparent;
+  color: var(--muted); font-size: 18px; line-height: 1; cursor: pointer;
+}
+.sheet-close:hover { color: var(--text); background: var(--surface-2); }
+.sheet-close:focus-visible { outline: none; box-shadow: var(--focus); }
+
+/* вкладки */
+.tabs {
+  display: flex; gap: 2px; padding: 10px 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+.tab {
+  padding: 9px 14px 10px; border: 0; border-radius: 8px 8px 0 0;
+  background: transparent; color: var(--muted); font: inherit; font-size: 13px;
+  cursor: pointer; position: relative;
+}
+.tab:hover { color: var(--text); background: var(--surface-2); }
+.tab[aria-selected="true"] { color: var(--text); }
+.tab[aria-selected="true"]::after {
+  content: ""; position: absolute; left: 12px; right: 12px; bottom: -1px;
+  height: 2px; border-radius: 2px; background: var(--accent);
+}
+.tab:focus-visible { outline: none; box-shadow: var(--focus); }
+
+/* тело */
+.sheet-body { padding: 16px 18px 4px; overflow: auto; flex: 1; }
+.pane { display: none; flex-direction: column; gap: 16px; }
+.pane.active { display: flex; }
+
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field[hidden] { display: none; }
+.field-top { display: flex; align-items: baseline; gap: 10px; }
+.field-top label { font-size: 13px; color: var(--text); }
+.field-top .value {
+  margin-left: auto; font-size: 12px; color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+.hint { color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+
+select, input[type="text"] {
+  width: 100%; min-width: 0; padding: 8px 10px;
+  background: var(--surface-2); color: var(--text);
+  border: 1px solid var(--border); border-radius: 8px;
+  font: inherit; font-size: 13px;
+}
+select:hover, input[type="text"]:hover { border-color: var(--border-strong); }
+select:focus-visible, input[type="text"]:focus-visible, input[type="range"]:focus-visible {
+  outline: none; box-shadow: var(--focus);
+}
+select:disabled { opacity: .55; }
+
+/* ползунок */
+input[type="range"] {
+  -webkit-appearance: none; appearance: none;
+  width: 100%; height: 22px; background: transparent; cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 4px;
+  background: linear-gradient(90deg, var(--accent-soft), var(--surface-3));
+  border: 1px solid var(--border);
+}
+input[type="range"]::-moz-range-track {
+  height: 4px; border-radius: 4px; background: var(--surface-3); border: 1px solid var(--border);
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none; appearance: none;
+  width: 15px; height: 15px; margin-top: -6px;
+  border-radius: 50%; background: var(--accent);
+  border: 2px solid #16110a; box-shadow: 0 1px 4px rgba(0, 0, 0, .5);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 13px; height: 13px; border-radius: 50%;
+  background: var(--accent); border: 2px solid #16110a;
+}
+
+/* группы изображения */
+.group { display: flex; flex-direction: column; gap: 12px; }
+.group + .group { padding-top: 14px; border-top: 1px solid var(--border); }
+.group-head h3 { font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--accent); }
+.group-head p { margin-top: 3px; color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+.gains {
+  display: flex; gap: 12px; align-items: center;
+  padding: 7px 10px; border-radius: 8px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.gains b { color: var(--text); font-weight: 600; }
+
+/* камера / модель */
+.stack { display: flex; flex-direction: column; gap: 14px; }
 .seg { display: flex; gap: 4px; flex-wrap: wrap; }
 .seg button {
-  flex: 1 1 auto; min-width: 52px; padding: 4px 6px;
-  background: #111; color: #0f0; border: 1px solid #0f0;
-  border-radius: 3px; font: inherit; cursor: pointer;
+  min-width: 56px; padding: 7px 10px; cursor: pointer;
+  background: var(--surface-2); color: var(--muted);
+  border: 1px solid var(--border); border-radius: 8px; font: inherit; font-size: 13px;
 }
-.seg button.active { background: #0f0; color: #000; }
-.checks { display: flex; gap: 14px; flex-wrap: wrap; }
-.checks label {
-  display: inline-flex; gap: 5px; align-items: center; cursor: pointer;
+.seg button:hover { color: var(--text); border-color: var(--border-strong); }
+.seg button[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.seg button:focus-visible { outline: none; box-shadow: var(--focus); }
+.checks { display: flex; gap: 16px; flex-wrap: wrap; }
+.checks label { display: inline-flex; gap: 7px; align-items: center; font-size: 13px; cursor: pointer; }
+.checks input { width: 15px; height: 15px; accent-color: var(--accent); }
+.checks input:focus-visible { outline: none; box-shadow: var(--focus); }
+
+/* подвал */
+.sheet-foot {
+  display: flex; gap: 10px; align-items: center;
+  padding: 12px 18px 15px; border-top: 1px solid var(--border);
+  background: var(--surface);
 }
-.checks input { accent-color: #0f0; }
-#set-actions {
-  display: flex; gap: 8px; align-items: center; margin-top: 12px;
+#set-status { flex: 1; min-height: 1.3em; font-size: 12px; color: var(--muted); }
+#set-status.ok { color: var(--ok); }
+#set-status.err { color: var(--err); }
+#set-status.busy { color: var(--warn); }
+.btn {
+  padding: 8px 16px; border-radius: 9px; cursor: pointer;
+  border: 1px solid var(--border-strong); background: var(--surface-2);
+  color: var(--text); font: inherit; font-size: 13px;
+  transition: background .14s ease, border-color .14s ease, opacity .14s ease;
 }
-#set-status { flex: 1; color: #ff0; min-height: 1.4em; }
-#set-actions button {
-  padding: 5px 14px;
-  background: #111; color: #0f0; border: 1px solid #0f0;
-  border-radius: 3px; font: inherit; cursor: pointer;
+.btn:hover { background: var(--surface-3); }
+.btn:focus-visible { outline: none; box-shadow: var(--focus); }
+.btn.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+.btn.primary:hover { filter: brightness(1.06); }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.btn.ghost:hover { color: var(--text); background: var(--surface-2); }
+.btn:disabled { opacity: .45; cursor: default; }
+.btn[hidden] { display: none; }
+
+@media (max-width: 560px) {
+  .sheet-head { padding: 13px 14px 0; }
+  .tabs { padding: 8px 8px 0; }
+  .sheet-body { padding: 14px 14px 2px; }
+  .sheet-foot { padding: 10px 14px 13px; flex-wrap: wrap; }
+  #set-status { flex-basis: 100%; order: -1; }
 }
-#set-actions button#set-ok { background: #0f0; color: #000; font-weight: bold; }
-#set-actions button:disabled { opacity: .45; cursor: default; }
 @media (prefers-reduced-motion: reduce) {
-  #gear { transition: none; }
+  #gear, .btn, dialog#settings[open] { transition: none; animation: none; }
 }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
-<div id="info"></div>
-<button id="gear" type="button" title="Настройки" aria-label="Настройки"
-        aria-haspopup="dialog" aria-expanded="false">⚙</button>
-<div id="settings" role="dialog" aria-modal="true" aria-labelledby="set-title">
-  <div id="settings-card">
-    <h2 id="set-title">НАСТРОЙКИ</h2>
-    <div class="set-row">
-      <label for="set-camera">Камера</label>
-      <select id="set-camera"></select>
-    </div>
-    <div class="set-row">
-      <label for="set-model">Модель</label>
-      <select id="set-model"></select>
-    </div>
-    <div class="set-row">
-      <label for="set-quant">Точность</label>
-      <select id="set-quant"></select>
-    </div>
-    <div class="set-row">
-      <label>Поворот</label>
-      <div class="seg" id="set-rotate">
-        <button type="button" data-deg="0">0°</button>
-        <button type="button" data-deg="90">90°</button>
-        <button type="button" data-deg="180">180°</button>
-        <button type="button" data-deg="270">−90°</button>
+<div id="info" aria-live="off"></div>
+<button id="gear" type="button" title="Настройки" aria-label="Настройки" aria-haspopup="dialog" aria-expanded="false">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+    <circle cx="12" cy="12" r="3.2"/>
+    <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09A1.7 1.7 0 0 0 4.6 8.9a1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34H9a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87V9a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.51 1z"/>
+  </svg>
+</button>
+
+<dialog id="settings" aria-labelledby="set-title">
+  <div class="sheet-head">
+    <h2 id="set-title">Настройки</h2>
+    <span class="sub" id="set-sub"></span>
+    <button type="button" class="sheet-close" id="set-close" aria-label="Закрыть">×</button>
+  </div>
+  <div class="tabs" role="tablist">
+    <button type="button" class="tab" role="tab" data-tab="camera" aria-selected="true">Камера</button>
+    <button type="button" class="tab" role="tab" data-tab="image" aria-selected="false">Изображение</button>
+    <button type="button" class="tab" role="tab" data-tab="model" aria-selected="false">Модель</button>
+  </div>
+  <div class="sheet-body">
+    <div class="pane active" data-pane="camera" role="tabpanel">
+      <div class="stack">
+        <div class="field">
+          <div class="field-top"><label for="set-camera">Источник</label></div>
+          <select id="set-camera"></select>
+        </div>
+        <div class="field">
+          <div class="field-top"><label>Поворот кадра</label></div>
+          <div class="seg" id="set-rotate">
+            <button type="button" data-deg="0" aria-pressed="true">0°</button>
+            <button type="button" data-deg="90" aria-pressed="false">90°</button>
+            <button type="button" data-deg="180" aria-pressed="false">180°</button>
+            <button type="button" data-deg="270" aria-pressed="false">−90°</button>
+          </div>
+          <p class="hint">Поворот применяется до детекции: координаты объектов остаются верными.</p>
+        </div>
+        <div class="field">
+          <div class="field-top"><label>Отражение</label></div>
+          <div class="checks">
+            <label><input type="checkbox" id="set-flip-h"> по горизонтали</label>
+            <label><input type="checkbox" id="set-flip-v"> по вертикали</label>
+          </div>
+        </div>
       </div>
     </div>
-    <div class="set-row">
-      <label>Отражение</label>
-      <div class="checks">
-        <label><input type="checkbox" id="set-flip-h"> по горизонтали</label>
-        <label><input type="checkbox" id="set-flip-v"> по вертикали</label>
-      </div>
+
+    <div class="pane" data-pane="image" role="tabpanel">
+      <div class="pane-note hint" id="image-note">Изменения применяются вживую, без перезапуска.</div>
+      <div id="image-controls"></div>
     </div>
-    <div id="set-actions">
-      <span id="set-status"></span>
-      <button type="button" id="set-cancel">Отмена</button>
-      <button type="button" id="set-ok" disabled>ОК</button>
+
+    <div class="pane" data-pane="model" role="tabpanel">
+      <div class="stack">
+        <div class="field">
+          <div class="field-top"><label for="set-model">Модель</label></div>
+          <select id="set-model"></select>
+        </div>
+        <div class="field">
+          <div class="field-top"><label for="set-quant">Точность</label></div>
+          <select id="set-quant"></select>
+        </div>
+        <p class="hint">Смена модели или точности перезапускает сервис (NPU переинициализируется).</p>
+      </div>
     </div>
   </div>
-</div>
+  <div class="sheet-foot">
+    <span id="set-status" role="status" aria-live="polite"></span>
+    <button type="button" class="btn ghost" id="set-reset" hidden>Сбросить</button>
+    <button type="button" class="btn" id="set-cancel">Отмена</button>
+    <button type="button" class="btn primary" id="set-ok">Применить</button>
+  </div>
+</dialog>
+
 <script>
 const COCO_SKELETON = [
   [0, 1], [0, 2], [1, 3], [2, 4],
@@ -179,16 +353,14 @@ let lastFrameId = -1;
 // Время старта процесса: по его смене понимаем, что сервис перезапустился,
 // и сбрасываем счётчик кадров (у нового процесса frame_id начинается с 1).
 let bootStartedAt = null;
-// Масштаб отображения: css-пикселей на пиксель кадра. Нужен, чтобы рамки и
-// подписи выглядели одинаково при любом разрешении камеры.
+// Масштаб отображения: css-пикселей на пиксель кадра.
 let viewScale = 1;
 
-// --- Настройки: шестерёнка → меню (камера/модель/поворот/отражение) ---
-// Изменения копятся локально и применяются только по ОК: один POST
-// /settings пишет .env и перезапускает процесс (os.execv). Отмена
-// закрывает меню, ничего не записывая.
+/* ======================= Меню настроек ======================= */
+
 const gear = document.getElementById('gear');
-const settingsModal = document.getElementById('settings');
+const dialog = document.getElementById('settings');
+const setSub = document.getElementById('set-sub');
 const setCamera = document.getElementById('set-camera');
 const setModel = document.getElementById('set-model');
 const setQuant = document.getElementById('set-quant');
@@ -198,12 +370,20 @@ const setFlipV = document.getElementById('set-flip-v');
 const setStatus = document.getElementById('set-status');
 const setOk = document.getElementById('set-ok');
 const setCancel = document.getElementById('set-cancel');
+const setReset = document.getElementById('set-reset');
+const setClose = document.getElementById('set-close');
+const imageControls = document.getElementById('image-controls');
+const imageNote = document.getElementById('image-note');
 
-let settingsLoaded = false;
-let settingsBusy = false;
-let settingsInitial = null;
-let settingsModels = [];
 let settingsStartedAt = null;
+let settingsModels = [];
+let controls = [];
+let groups = [];
+let currentTab = 'camera';
+let imageInitial = null;     // значения изображения на момент открытия
+let imageApplied = null;     // последние применённые значения
+let baseInitial = null;      // камера/модель/ориентация на момент открытия
+let loading = false;
 
 const CAM_GROUPS = {
   auto: 'Источник',
@@ -219,6 +399,43 @@ const QUANT_LABELS = {
   int8: 'int8 — быстрее',
   'int8-calib': 'int8-calib — калиброванная',
 };
+
+function setStatusText(text, kind) {
+  setStatus.textContent = text || '';
+  setStatus.className = kind || '';
+}
+
+function sameJSON(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function formatValue(control, value) {
+  const step = Number(control.step || 1);
+  if (control.kind === 'select') {
+    const opt = (control.options || []).find(o => String(o[0]) === String(value));
+    return opt ? opt[1] : String(value);
+  }
+  const num = Number(value);
+  if (!Number.isFinite(num)) return String(value);
+  if (step >= 1) return String(Math.round(num));
+  const decimals = Math.min(4, Math.max(1, String(step).split('.')[1]?.length || 2));
+  return num.toFixed(decimals);
+}
+
+/* --- вкладки --- */
+
+function switchTab(name) {
+  currentTab = name;
+  for (const tab of dialog.querySelectorAll('.tab')) {
+    tab.setAttribute('aria-selected', String(tab.dataset.tab === name));
+  }
+  for (const pane of dialog.querySelectorAll('.pane')) {
+    pane.classList.toggle('active', pane.dataset.pane === name);
+  }
+  setReset.hidden = name !== 'image';
+}
+
+/* --- отрисовка списков --- */
 
 function renderCameras(cameras, current) {
   setCamera.innerHTML = '';
@@ -299,27 +516,262 @@ function renderModels(models, current) {
   updateQuants(current && current.quant);
 }
 
-function setRotation(deg) {
-  for (const btn of setRotate.querySelectorAll('button[data-deg]')) {
-    btn.classList.toggle('active', Number(btn.dataset.deg) === deg);
+/* --- элементы изображения --- */
+
+function buildImageControls(doc, values) {
+  controls = doc.items || [];
+  groups = doc.groups || [];
+  imageControls.innerHTML = '';
+
+  for (const group of groups) {
+    const items = controls.filter(c => c.group === group.id);
+    if (!items.length) continue;
+
+    const section = document.createElement('section');
+    section.className = 'group';
+    const head = document.createElement('div');
+    head.className = 'group-head';
+    const h3 = document.createElement('h3');
+    h3.textContent = group.label;
+    head.appendChild(h3);
+    if (group.hint) {
+      const p = document.createElement('p');
+      p.textContent = group.hint;
+      head.appendChild(p);
+    }
+    section.appendChild(head);
+
+    if (group.id === 'balance') {
+      const gains = document.createElement('div');
+      gains.className = 'gains';
+      gains.id = 'wb-gains';
+      gains.textContent = 'усиления: —';
+      section.appendChild(gains);
+    }
+
+    for (const control of items) {
+      section.appendChild(buildField(control, values[control.key]));
+    }
+    imageControls.appendChild(section);
+  }
+  updateVisibility();
+  syncOutputs();
+}
+
+function buildField(control, value) {
+  const field = document.createElement('div');
+  field.className = 'field';
+  field.dataset.key = control.key;
+
+  const top = document.createElement('div');
+  top.className = 'field-top';
+  const label = document.createElement('label');
+  label.textContent = control.label;
+  label.htmlFor = 'img-' + control.key;
+  top.appendChild(label);
+  if (control.kind !== 'text') {
+    const out = document.createElement('span');
+    out.className = 'value';
+    out.dataset.out = control.key;
+    top.appendChild(out);
+  }
+  field.appendChild(top);
+
+  let input;
+  if (control.kind === 'select') {
+    input = document.createElement('select');
+    for (const [val, text] of (control.options || [])) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = text;
+      input.appendChild(opt);
+    }
+    input.value = String(value);
+  } else if (control.kind === 'range') {
+    input = document.createElement('input');
+    input.type = 'range';
+    input.min = control.min;
+    input.max = control.max;
+    input.step = control.step || 1;
+    input.value = Number(value);
+  } else {
+    input = document.createElement('input');
+    input.type = 'text';
+    if (control.placeholder) input.placeholder = control.placeholder;
+    input.value = value == null ? '' : String(value);
+  }
+  input.id = 'img-' + control.key;
+  input.dataset.key = control.key;
+  field.appendChild(input);
+
+  if (control.hint) {
+    const hint = document.createElement('p');
+    hint.className = 'hint';
+    hint.textContent = control.hint;
+    field.appendChild(hint);
+  }
+  return field;
+}
+
+function valueOf(key) {
+  const control = controls.find(c => c.key === key);
+  if (!control) return undefined;
+  const input = document.getElementById('img-' + key);
+  if (!input) return control.default;
+  if (control.kind === 'range') return Number(input.value);
+  if (control.kind === 'text') return input.value.trim();
+  return input.value;
+}
+
+function collectImage() {
+  const out = {};
+  for (const control of controls) out[control.key] = valueOf(control.key);
+  return out;
+}
+
+function setImageValues(values) {
+  for (const control of controls) {
+    const input = document.getElementById('img-' + control.key);
+    if (!input) continue;
+    const value = values[control.key];
+    if (control.kind === 'range') input.value = Number(value);
+    else input.value = value == null ? '' : String(value);
+  }
+  updateVisibility();
+  syncOutputs();
+}
+
+function updateVisibility() {
+  for (const control of controls) {
+    const field = imageControls.querySelector(`.field[data-key="${control.key}"]`);
+    if (!field) continue;
+    let visible = true;
+    if (control.show_if) {
+      const ref = valueOf(control.show_if.key);
+      visible = (control.show_if.in || []).includes(ref);
+    }
+    field.hidden = !visible;
   }
 }
 
-function rotationValue() {
-  const active = setRotate.querySelector('button.active');
-  return active ? Number(active.dataset.deg) : 0;
+function syncOutputs() {
+  for (const control of controls) {
+    if (control.kind === 'text') continue;
+    const out = imageControls.querySelector(`[data-out="${control.key}"]`);
+    if (!out) continue;
+    const value = valueOf(control.key);
+    const unit = control.unit ? ' ' + control.unit : '';
+    out.textContent = formatValue(control, value) + unit;
+  }
 }
 
-function currentFlip() {
-  return (setFlipH.checked ? 'h' : '') + (setFlipV.checked ? 'v' : '');
+function updateGains(gains) {
+  const el = document.getElementById('wb-gains');
+  if (!el || !gains) return;
+  el.innerHTML = 'усиления: ' +
+    `<b>R ×${Number(gains.r).toFixed(2)}</b> · ` +
+    `<b>G ×${Number(gains.g).toFixed(2)}</b> · ` +
+    `<b>B ×${Number(gains.b).toFixed(2)}</b>`;
 }
 
-function setFlip(value) {
-  setFlipH.checked = value.includes('h');
-  setFlipV.checked = value.includes('v');
+/* --- живое применение изображения --- */
+
+let liveTimer = null;
+let liveInFlight = null;
+let liveNext = null;
+
+function scheduleLive(delay) {
+  if (liveTimer) clearTimeout(liveTimer);
+  liveTimer = setTimeout(() => {
+    liveTimer = null;
+    sendLive(collectImage());
+  }, delay == null ? 130 : delay);
 }
 
-function collectSettings() {
+async function postJSON(url, payload) {
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+  return data;
+}
+
+function sendLive(payload) {
+  if (liveInFlight) { liveNext = payload; return liveInFlight; }
+  liveInFlight = (async () => {
+    if (imageApplied && sameJSON(payload, imageApplied)) return;
+    setStatusText('применение…', 'busy');
+    try {
+      const data = await postJSON('/settings', { image: payload });
+      imageApplied = payload;
+      setStatusText('применено', 'ok');
+      updateGains(data.wb_gains);
+    } catch (e) {
+      setStatusText('ошибка: ' + e.message, 'err');
+    } finally {
+      liveInFlight = null;
+      if (liveNext) {
+        const next = liveNext;
+        liveNext = null;
+        sendLive(next);
+      }
+    }
+  })();
+  return liveInFlight;
+}
+
+async function waitLive() {
+  while (liveInFlight) await liveInFlight;
+}
+
+function resetImage() {
+  const defaults = {};
+  for (const control of controls) defaults[control.key] = control.default;
+  setImageValues(defaults);
+  if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
+  sendLive(collectImage());
+}
+
+/* --- загрузка и применение --- */
+
+async function loadSettings() {
+  loading = true;
+  setOk.disabled = true;
+  setStatusText('загрузка…', 'busy');
+  try {
+    const data = await (await fetch('/settings?_=' + Date.now(), { cache: 'no-store' })).json();
+    renderCameras(data.cameras || [], data.camera || '');
+    settingsModels = data.models || [];
+    renderModels(settingsModels, data.model);
+    setRotation(Number(data.rotation) || 0);
+    setFlip(String(data.flip || ''));
+    buildImageControls(data.image_controls || {}, data.image || {});
+    updateGains(data.wb_gains);
+    imageInitial = data.image || collectImage();
+    imageApplied = Object.assign({}, imageInitial);
+    baseInitial = {
+      camera: setCamera.value,
+      model: setModel.value,
+      quant: setQuant.disabled ? '' : setQuant.value,
+      rotation: rotationValue(),
+      flip: currentFlip(),
+    };
+    settingsStartedAt = data.started_at;
+    if (data.active) setSub.textContent = data.active;
+    if (data.writable === false) setStatusText('.env недоступен для записи', 'err');
+    else setStatusText('');
+    setOk.disabled = false;
+  } catch (e) {
+    setStatusText('нет связи: ' + e.message, 'err');
+  } finally {
+    loading = false;
+  }
+}
+
+function baseSettings() {
   return {
     camera: setCamera.value,
     model: setModel.value,
@@ -329,34 +781,8 @@ function collectSettings() {
   };
 }
 
-function sameSettings(a, b) {
-  return !!a && !!b && JSON.stringify(a) === JSON.stringify(b);
-}
-
-async function loadSettings() {
-  settingsLoaded = false;
-  settingsBusy = true;
-  setOk.disabled = true;
-  setStatus.textContent = 'загрузка…';
-  try {
-    const resp = await fetch('/settings?_=' + Date.now());
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const data = await resp.json();
-    renderCameras(data.cameras || [], data.camera || '');
-    settingsModels = data.models || [];
-    renderModels(settingsModels, data.model);
-    setRotation(Number(data.rotation) || 0);
-    setFlip(String(data.flip || ''));
-    settingsStartedAt = data.started_at;
-    settingsInitial = collectSettings();
-    settingsLoaded = true;
-    setOk.disabled = false;
-    setStatus.textContent = data.writable === false ? '.env недоступен' : '';
-  } catch (e) {
-    setStatus.textContent = 'нет связи: ' + e.message;
-  } finally {
-    settingsBusy = false;
-  }
+function baseChanged() {
+  return !sameJSON(baseSettings(), baseInitial);
 }
 
 async function waitRestart(before) {
@@ -376,81 +802,138 @@ async function waitRestart(before) {
 }
 
 async function applySettings() {
-  if (!settingsLoaded || settingsBusy) return;
-  const payload = collectSettings();
-  if (sameSettings(payload, settingsInitial)) {
-    closeSettings();
-    return;
-  }
-  settingsBusy = true;
+  if (loading) return;
+  if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
   setOk.disabled = true;
   setCancel.disabled = true;
-  setStatus.textContent = 'применение…';
   try {
-    const resp = await fetch('/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok || !data.ok) {
-      throw new Error(data.error || ('HTTP ' + resp.status));
+    // Изображение применяем вживую и сразу; камера/модель — одним POST с
+    // записью .env и перезапуском процесса.
+    if (baseChanged()) {
+      setStatusText('перезапуск…', 'busy');
+      await waitLive();
+      const payload = Object.assign(baseSettings(), { image: collectImage() });
+      const data = await postJSON('/settings', payload);
+      if (data.restart) {
+        await waitRestart(settingsStartedAt);
+        location.reload();
+        return;
+      }
+    } else {
+      if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
+      const payload = collectImage();
+      if (!imageApplied || !sameJSON(payload, imageApplied)) {
+        setStatusText('применение…', 'busy');
+        const data = await postJSON('/settings', { image: payload });
+        imageApplied = payload;
+        updateGains(data.wb_gains);
+      }
     }
-    if (!data.restart) {
-      setStatus.textContent = 'без изменений';
-      closeSettings();
-      return;
-    }
-    setStatus.textContent = 'перезапуск…';
-    await waitRestart(settingsStartedAt);
-    location.reload();
+    closeDialog();
   } catch (e) {
-    setStatus.textContent = 'ошибка: ' + e.message;
-    settingsBusy = false;
-    setCancel.disabled = false;
+    setStatusText('ошибка: ' + e.message, 'err');
     setOk.disabled = false;
+    setCancel.disabled = false;
   }
 }
 
-function openSettings() {
-  settingsModal.classList.add('open');
+async function cancelSettings() {
+  if (liveTimer) { clearTimeout(liveTimer); liveTimer = null; }
+  try {
+    await waitLive();
+    if (imageInitial && !sameJSON(collectImage(), imageInitial)) {
+      await postJSON('/settings', { image: imageInitial });
+    }
+  } catch (e) {
+    // Откат не удался — просто закрываем; значения останутся в .env.
+  }
+  closeDialog();
+}
+
+/* --- управление окном --- */
+
+function setRotation(deg) {
+  for (const btn of setRotate.querySelectorAll('button[data-deg]')) {
+    btn.setAttribute('aria-pressed', String(Number(btn.dataset.deg) === deg));
+  }
+}
+
+function rotationValue() {
+  const active = setRotate.querySelector('button[aria-pressed="true"]');
+  return active ? Number(active.dataset.deg) : 0;
+}
+
+function currentFlip() {
+  return (setFlipH.checked ? 'h' : '') + (setFlipV.checked ? 'v' : '');
+}
+
+function setFlip(value) {
+  setFlipH.checked = value.includes('h');
+  setFlipV.checked = value.includes('v');
+}
+
+function openDialog() {
+  if (dialog.open) return;
+  switchTab('camera');
+  dialog.showModal();
   gear.classList.add('open');
   gear.setAttribute('aria-expanded', 'true');
-  setStatus.textContent = '';
   setCancel.disabled = false;
   loadSettings();
 }
 
-function closeSettings() {
-  settingsModal.classList.remove('open');
-  gear.classList.remove('open');
-  gear.setAttribute('aria-expanded', 'false');
-  settingsBusy = false;
-  settingsLoaded = false;
-  setCancel.disabled = false;
-  setOk.disabled = true;
+function closeDialog() {
+  if (!dialog.open) return;
+  dialog.close();
 }
 
 gear.addEventListener('click', () => {
-  if (settingsModal.classList.contains('open')) closeSettings();
-  else openSettings();
+  if (dialog.open) cancelSettings();
+  else openDialog();
 });
-setCancel.addEventListener('click', closeSettings);
+setClose.addEventListener('click', cancelSettings);
+setCancel.addEventListener('click', cancelSettings);
 setOk.addEventListener('click', applySettings);
+setReset.addEventListener('click', resetImage);
 setModel.addEventListener('change', () => updateQuants());
 setRotate.addEventListener('click', (event) => {
   const btn = event.target.closest('button[data-deg]');
   if (btn) setRotation(Number(btn.dataset.deg));
 });
-settingsModal.addEventListener('click', (event) => {
-  if (event.target === settingsModal) closeSettings();
+dialog.addEventListener('close', () => {
+  gear.classList.remove('open');
+  gear.setAttribute('aria-expanded', 'false');
+  setOk.disabled = false;
+  setCancel.disabled = false;
 });
-document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && settingsModal.classList.contains('open')) closeSettings();
+dialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  cancelSettings();
+});
+dialog.addEventListener('click', (event) => {
+  if (event.target === dialog) cancelSettings();
+});
+dialog.querySelectorAll('.tab').forEach(tab => {
+  tab.addEventListener('click', () => switchTab(tab.dataset.tab));
+});
+imageControls.addEventListener('input', (event) => {
+  const el = event.target.closest('[data-key]');
+  if (!el) return;
+  syncOutputs();
+  updateVisibility();
+  scheduleLive(140);
+});
+imageControls.addEventListener('change', (event) => {
+  const el = event.target.closest('[data-key]');
+  if (!el) return;
+  syncOutputs();
+  updateVisibility();
+  scheduleLive(0);
 });
 
+/* ======================= Кадры ======================= */
+
 function fitCanvas() {
-  // Вписать кадр в окно с сохранением пропорций (object-fit у canvas не работает)
   const ratio = canvas.height / canvas.width;
   const availW = window.innerWidth;
   const availH = window.innerHeight;
@@ -464,6 +947,19 @@ function fitCanvas() {
 
 window.addEventListener('resize', () => { if (canvas.width) fitCanvas(); });
 
+function renderInfo(objData, frameId) {
+  const idText = frameId >= 0 ? `#${frameId}` : '?';
+  const count = (objData.objects || []).length;
+  info.innerHTML =
+    `<span>${serverFps.toFixed(1)} fps</span>` +
+    `<span class="sep"></span>` +
+    `<span class="dim">клиент ${clientFps.toFixed(1)}</span>` +
+    `<span class="sep"></span>` +
+    `<span class="dim">${idText}</span>` +
+    `<span class="sep"></span>` +
+    `<span>${count ? count + ' объектов' : 'нет детекций'}</span>`;
+}
+
 async function poll() {
   try {
     const [frameResp, objResp] = await Promise.all([
@@ -471,9 +967,6 @@ async function poll() {
       fetch('/objects?_=' + Date.now()),
     ]);
     const objData = await objResp.json();
-    // Процесс перезапускался (настройки через os.execv): frame_id нового
-    // процесса начинается с 1, поэтому старый lastFrameId сбрасываем, иначе
-    // кадры нового процесса считались бы устаревшими.
     if (objData.started_at !== undefined) {
       if (bootStartedAt === null) {
         bootStartedAt = objData.started_at;
@@ -502,11 +995,7 @@ async function poll() {
     };
     img.src = url;
     updateClientFps();
-    const first = objData.objects?.[0];
-    const idText = lastFrameId >= 0 ? `#${lastFrameId}` : '?';
-    info.textContent = first
-      ? `SVR:${serverFps.toFixed(1)} CLT:${clientFps.toFixed(1)} | ${idText} | ${first ? objData.objects.length : 0} objects`
-      : `SVR:${serverFps.toFixed(1)} CLT:${clientFps.toFixed(1)} | ${idText} | no detections`;
+    renderInfo(objData, lastFrameId);
     if (objData.model) document.title = `${objData.model} (${objData.quantize || 'fp16'})`;
   } catch {
     // Сервис перезапускается или временно недоступен — просто ждём.
@@ -523,15 +1012,11 @@ function updateClientFps() {
 }
 
 function drawObject(obj, idx) {
-  // С трекером: цвет по track_id (устойчивый к смене класса детекции), ID в лейбле.
   const hasTrack = obj.track_id !== undefined;
   const color = hasTrack ? colorForTrack(obj.track_id) : colorForClass(obj.class_name || '');
   const label = `${obj.class_name || ''} ${(obj.score || 0).toFixed(2)}${hasTrack ? ' #' + obj.track_id : ''}`;
-  // Толщины и размеры шрифтов задаём в css-пикселях: делим на масштаб,
-  // чтобы разметка выглядела одинаково при любом разрешении кадра.
   const px = (v) => v / viewScale;
 
-  // Маска в base64 (MASK_FORMAT=base64): рисуется отдельным слоем
   if (obj.mask_png) {
     const mi = new Image();
     mi.onload = () => {
@@ -573,8 +1058,6 @@ function drawObject(obj, idx) {
     ctx.restore();
   }
 
-  // Хвост траектории (TRACKER_TRAILS=on): линия по центрам bbox,
-  // в тон уровня использованного цвета трека (цвета по track_id).
   if (obj.trail && obj.trail.length >= 2) {
     ctx.save();
     ctx.strokeStyle = color;
@@ -591,12 +1074,9 @@ function drawObject(obj, idx) {
     const [x1, y1, x2, y2] = obj.bbox;
     ctx.strokeStyle = color;
     ctx.lineWidth = px(2);
-    // Lost-трек (TRACKER_COAST=on): пунктир — Kalman-прогноз, не детекция.
     if (obj.lost) ctx.setLineDash([6, 4]);
     ctx.strokeRect(x1, y1, x2 - x1, y2 - y1);
     ctx.setLineDash([]);
-    // Подпись всегда привязана к рамке объекта (а не к полигону маски):
-    // иначе при «уехавшей» маске текст оказывается далеко от объекта.
     ctx.font = 'bold ' + px(16) + 'px sans-serif';
     ctx.textBaseline = 'top';
     ctx.strokeStyle = '#000';
@@ -641,12 +1121,17 @@ function drawObject(obj, idx) {
       }
     }
   }
-
 }
 
-// Списки камер и моделей запрашиваются при открытии меню настроек
-// (loadSettings), поэтому при загрузке страницы достаточно запустить кадры.
 setTimeout(poll, 100);
+
+// Прямая ссылка на меню: /?menu=image (удобно для проверки и закладок).
+const menuParam = new URLSearchParams(location.search).get('menu');
+if (menuParam) {
+  openDialog();
+  if (['camera', 'image', 'model'].includes(menuParam)) switchTab(menuParam);
+}
+
 </script>
 </body>
 </html>

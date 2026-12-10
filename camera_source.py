@@ -925,10 +925,14 @@ class CsiRawCamera(CameraSource):
         ae_target: float = 0.0,
         ae_clip: float = 0.0,
         dev: str = '',
+        tuner=None,
     ) -> None:
         self.width = width or 640
         self.height = height or 480
         self.fixed_gain = gain if gain >= 0 else None
+        # Общий тюнер изображения: живой баланс белого и параметры AE из
+        # веб-меню (CAM_WB, CAM_CSI_AE_TARGET/LOCK/METER). None — старый режим.
+        self._tuner = tuner
         # Явный узел rkcif (CAM_CSI_DEV): нужно, когда в системе две камеры —
         # автопоиск всегда берёт первый stream_cif.
         self.dev = dev
@@ -1139,14 +1143,26 @@ class CsiRawCamera(CameraSource):
         steps = int(round(66.7 * math.log10(ratio)))
         return steps or (1 if ratio > 1 else -1)
 
-    def _ae_level(self, img: np.ndarray) -> tuple[float, float]:
+    def _ae_level(self, img: np.ndarray, meter: str = 'average') -> tuple[float, float]:
         """Средняя яркость и доля пересвеченных пикселей видимого кадра.
 
         Считается по BGR-кадру (после дебайера и баланса белого), а не по
         сырому Байеру: важно то, что видит пользователь. Выборка 1/16 кадра
         (640x480 -> 160x120 = 19k точек) — доли миллисекунды.
+
+        Режим замера (`CAM_CSI_AE_METER`): average — весь кадр, center —
+        без краёв (центральные 70%), spot — центр 20% (объект в центре).
         """
-        sample = img[::4, ::4]
+        h, w = img.shape[:2]
+        if meter == 'spot':
+            h0, h1 = int(h * 0.40), int(h * 0.60)
+            w0, w1 = int(w * 0.40), int(w * 0.60)
+        elif meter == 'center':
+            h0, h1 = int(h * 0.15), int(h * 0.85)
+            w0, w1 = int(w * 0.15), int(w * 0.85)
+        else:
+            h0, h1, w0, w1 = 0, h, 0, w
+        sample = img[h0:h1:4, w0:w1:4]
         return float(sample.mean()), float((sample >= _CSI_CLIP_LEVEL).mean())
 
     def _maybe_ae(self, img: np.ndarray) -> None:
@@ -1156,8 +1172,17 @@ class CsiRawCamera(CameraSource):
         (бюджет пересвеченных пикселей, %), то ярче бюджета AE не светлеет, а
         при его превышении укорачивает экспозицию: детали в светах важнее
         общего уровня. Бюджет 0 — ограничение выключено.
+
+        Цель, бюджет, режим замера и заморозка берутся из тюнера, если он
+        подключён: их меняют из веб-меню, и они применяются без перезапуска.
         """
         if self._i2c is None or self.fixed_gain is not None:
+            return
+        target, clip_budget, meter, locked = (
+            self._ae_target, self._ae_clip, 'average', False)
+        if self._tuner is not None:
+            target, clip_budget, meter, locked = self._tuner.ae_state()
+        if locked:
             return
         self._ae_count += 1
         if self._ae_hold:
@@ -1167,15 +1192,15 @@ class CsiRawCamera(CameraSource):
             return
         if self._ae_count % 3:
             return
-        mean, clip = self._ae_level(img)
+        mean, clip = self._ae_level(img, meter)
         if not self._exposure:
             # Выдержка ещё не известна (чтение SHR0 не удалось) — считаем её
             # максимальной, иначе первый же шаг «вниз» уронил бы её до минимума.
             self._read_exposure()
             if not self._exposure:
                 self._exposure = self._vts - _CSI_EXP_GAP
-        ratio = self._ae_target / max(mean, 1.0)
-        clip_max = self._ae_clip / 100.0
+        ratio = target / max(mean, 1.0)
+        clip_max = clip_budget / 100.0
         if clip_max > 0 and clip > clip_max:
             # Пересвет выше бюджета: укорачиваем экспозицию пропорционально
             # перебору (но не более 15% за тик), даже если среднее ниже цели.
@@ -1221,7 +1246,7 @@ class CsiRawCamera(CameraSource):
         self._ae_hold = 2
 
     def _to_bgr(self, img: np.ndarray) -> np.ndarray:
-        """Дебайер, баланс белого (серый мир) и приведение к рабочему размеру.
+        """Дебайер, баланс белого и приведение к рабочему размеру.
 
         Если целевой размер не больше половины кадра, дебайер делается сразу
         в половинном разрешении: четыре цветовые плоскости сэмплируются
@@ -1243,6 +1268,11 @@ class CsiRawCamera(CameraSource):
         if bgr.shape[1] != self.width or bgr.shape[0] != self.height:
             bgr = cv2.resize(bgr, (self.width, self.height),
                              interpolation=cv2.INTER_AREA)
+        if self._tuner is not None:
+            # Баланс белого — общий тюнер (живые настройки из веб-меню):
+            # считается до статистики AE, чтобы экспозиция мерила то, что
+            # видит пользователь.
+            return self._tuner.white_balance(bgr)
         b, g, r = cv2.split(bgr)
         mb, mg, mr = float(b.mean()), float(g.mean()), float(r.mean())
         if mb > 1.0 and mg > 1.0 and mr > 1.0:
@@ -1483,6 +1513,7 @@ class CameraManager:
         csi_dev: str = '',
         usb_dev: str = '',
         gige_dev: str = '',
+        tuner=None,
     ) -> None:
         self.cam_mode = cam_mode
         self.width = width
@@ -1498,6 +1529,7 @@ class CameraManager:
         self.csi_dev = csi_dev
         self.usb_dev = usb_dev
         self.gige_dev = gige_dev
+        self.tuner = tuner
         self._source: CameraSource | None = None
         self._fallback_count = 0
         self._max_fallback = 2
@@ -1545,6 +1577,7 @@ class CameraManager:
                 ae_target=self.csi_ae_target,
                 ae_clip=self.csi_ae_clip,
                 dev=self.csi_dev,
+                tuner=self.tuner,
             )
             if source.open():
                 self._source = source
@@ -1557,6 +1590,11 @@ class CameraManager:
             return self._source.open()
 
         return False
+
+    @property
+    def provides_wb(self) -> bool:
+        """Баланс белого уже применён источником (MIPI CSI — в потоке камеры)."""
+        return isinstance(self._source, CsiRawCamera)
 
     def read(self) -> np.ndarray | None:
         """Считать кадр с повторным подключением при ошибках."""

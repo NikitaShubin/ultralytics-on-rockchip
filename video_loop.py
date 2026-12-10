@@ -17,6 +17,7 @@ import numpy as np
 
 from camera_source import CameraManager
 from detector_frame import DetectorFrame
+from image_tuning import ImageTuner
 from tracker import Tracker
 
 # Порог детекции "из коробки" (CONF_THRESH постпроцесса из конвертера).
@@ -62,6 +63,10 @@ class VideoLoop:
     # ByteTrack-понижение порога детекции (TRACKER_CONF): постпроцесс
     # отдаёт детекции от _tracking_conf; unmatched ниже TRACK_HIGH скрыты.
     _tracking_conf: float = 0.0
+    # Живые настройки изображения (баланс белого, цвет/тон, детализация, AE):
+    # общий тюнер для камеры и цикла сервиса, меняется из веб-меню без
+    # перезапуска процесса.
+    _tuner: ImageTuner | None = None
 
     def register_consumer(self, cb: Callable[[DetectorFrame], None]) -> None:
         """Регистрация callback для получения каждого обработанного кадра."""
@@ -71,6 +76,13 @@ class VideoLoop:
         """Главный цикл: открыть камеру, захватить, обработать, уведомить."""
         self._rotation = self.config.cam_rotate
         self._flip = self.config.cam_flip
+        self._tuner = self.tuner
+        s = self._tuner.settings
+        if not s.is_neutral() or s.wb != 'auto':
+            log.info('изображение: WB=%s, CCM=%s, насыщенность=%.2f, '
+                     'гамма=%.2f, контраст=%.2f, резкость=%.2f, шум=%.0f%%',
+                     s.wb, s.ccm, s.saturation, s.gamma, s.contrast,
+                     s.sharpen, s.denoise)
         if self._rotation or self._flip:
             log.info(
                 'ориентация кадра: поворот %d°, отражение %s (до инференса)',
@@ -92,6 +104,7 @@ class VideoLoop:
             csi_dev=self.config.cam_csi_dev,
             usb_dev=self.config.cam_usb_dev,
             gige_dev=self.config.cam_gige_dev,
+            tuner=self._tuner,
         )
         # Трекер создаётся только при TRACKER != off: дефолт-деплой не меняется.
         self._tracker = None
@@ -134,6 +147,13 @@ class VideoLoop:
                 continue
             capture_ts = time.monotonic()
             self._frame_id += 1
+            # Живые настройки изображения: для CSI баланс белого уже сделан
+            # в потоке камеры (до статистики AE), для остальных источников —
+            # здесь. Цвет/тон/резкость применяются ко всем одинаково.
+            if self._tuner is not None:
+                if self._cam is None or not self._cam.provides_wb:
+                    frame = self._tuner.white_balance(frame)
+                frame = self._tuner.apply(frame)
             # Ориентация до инференса: детектор, постпроцесс, трекер и UI
             # работают уже в «правильной» ориентации (координаты совпадают).
             frame = self._orient_frame(frame)
@@ -277,6 +297,17 @@ class VideoLoop:
     def flip(self) -> str:
         """Текущее отражение кадра: ''/h/v/hv."""
         return self._flip
+
+    @property
+    def tuner(self) -> ImageTuner:
+        """Тюнер изображения (живые настройки WB/цвета/AE).
+
+        Создаётся лениво: HTTP-сервер стартует раньше цикла камеры и может
+        запросить настройки до первого кадра.
+        """
+        if self._tuner is None:
+            self._tuner = ImageTuner()
+        return self._tuner
 
     def stop(self) -> None:
         """Сигнал на остановку цикла."""

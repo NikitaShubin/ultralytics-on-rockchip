@@ -34,6 +34,23 @@ LOCAL_ENV_KEYS: tuple[str, ...] = (
 # Прежнее имя — совместимость с внешними вызовами.
 CAMERA_ENV_KEYS = LOCAL_ENV_KEYS
 
+
+def _all_local_keys() -> tuple[str, ...]:
+    """Ключи `.env`, которые перекрывают окружение контейнера.
+
+    К выбору камеры/модели добавляются живые настройки изображения
+    (`image_tuning.CONTROLS`): они тоже меняются из веб-интерфейса, пишутся
+    в `.env` и должны переживать перезапуск процесса.
+    """
+    keys = list(LOCAL_ENV_KEYS)
+    try:
+        from image_tuning import ENV_KEYS as IMAGE_ENV_KEYS
+    except Exception:  # pragma: no cover - image_tuning всегда рядом в сервисе
+        IMAGE_ENV_KEYS = ()
+    keys.extend(key for key in IMAGE_ENV_KEYS if key not in keys)
+    return tuple(keys)
+
+
 # KEY=value с сохранением отступов, пробелов вокруг '=' и перевода строки.
 _LINE_RE = re.compile(r'^(\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*)=(.*?)(\r?\n)?$')
 
@@ -88,7 +105,7 @@ def apply_local_env(path: Path | None = None) -> dict[str, str]:
     """
     values = read_env(path)
     applied: dict[str, str] = {}
-    for key in LOCAL_ENV_KEYS:
+    for key in _all_local_keys():
         if key in values:
             os.environ[key] = values[key]
             applied[key] = values[key]

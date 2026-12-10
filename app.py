@@ -17,6 +17,7 @@ import model_control
 from camera_source import _make_no_cam_placeholder
 from detector_frame import objects_to_api
 from env_file import update_env
+from image_tuning import ImageSettings, apply_updates, controls_document
 
 if TYPE_CHECKING:
     from config import Config
@@ -232,10 +233,14 @@ def create_app(
 
     @app.route('/settings')
     def settings() -> dict:
-        """Всё для меню настроек: камеры, модели, ориентация кадра."""
+        """Всё для меню настроек: камеры, модели, ориентация и изображение."""
         active_source = loop.source_name if loop is not None else ''
         cameras = camera_control.list_cameras(config, active_source=active_source)
         models = model_control.list_models(config)
+        tuner = loop.tuner if loop is not None else None
+        image = (tuner.settings if tuner is not None
+                 else ImageSettings.from_env())
+        wb_gains = tuner.wb_info() if tuner is not None else (1.0, 1.0, 1.0)
         return {
             'cameras': cameras['cameras'],
             'camera': cameras['current'],
@@ -245,14 +250,35 @@ def create_app(
             'model': models['current'],
             'rotation': loop.rotation if loop is not None else config.cam_rotate,
             'flip': loop.flip if loop is not None else config.cam_flip,
+            'image': image.values(),
+            'image_controls': controls_document(),
+            'wb_gains': {'r': wb_gains[0], 'g': wb_gains[1], 'b': wb_gains[2]},
             'started_at': PROCESS_START,
         }
 
     @app.route('/settings', methods=['POST'])
     def save_settings() -> dict | tuple[dict, int]:
-        """Применить меню настроек: один раз записать .env и перезапустить."""
+        """Применить меню настроек: изображение — вживую, остальное — restart."""
         payload = request.get_json(silent=True) or request.form
         updates: dict[str, str] = {}
+        needs_restart = False
+        image_applied = False
+        applied_image = None
+        tuner = loop.tuner if loop is not None else None
+
+        # Изображение сначала проверяем целиком, но НЕ применяем: если ниже
+        # окажется ошибка в камере/модели, ответ 400 не должен оставить
+        # полуприменённое состояние.
+        image_payload = payload.get('image')
+        if isinstance(image_payload, dict) and image_payload:
+            if tuner is None:
+                return {'ok': False, 'error': 'тюнер изображения не запущен'}, 409
+            applied_image, image_env, error = apply_updates(
+                tuner.settings, image_payload)
+            if applied_image is None:
+                return {'ok': False, 'error': error or 'неверные настройки'}, 400
+            updates.update(image_env)
+            image_applied = True
 
         camera = payload.get('camera')
         if camera is not None and str(camera).strip():
@@ -263,6 +289,7 @@ def create_app(
             if not camera_control.validate_choice(*parsed):
                 return {'ok': False, 'error': f'источник недоступен: {choice}'}, 400
             updates.update(camera_control.choice_to_env(*parsed))
+            needs_restart = True
 
         if 'rotation' in payload:
             try:
@@ -272,6 +299,7 @@ def create_app(
             if deg not in camera_control.ROTATIONS:
                 return {'ok': False, 'error': 'угол должен быть кратен 90°'}, 400
             updates['CAM_ROTATE'] = str(deg)
+            needs_restart = True
 
         if 'flip' in payload:
             try:
@@ -279,6 +307,7 @@ def create_app(
             except ValueError as exc:
                 return {'ok': False, 'error': str(exc)}, 400
             updates['CAM_FLIP'] = flip
+            needs_restart = True
 
         model_id = payload.get('model')
         if model_id is not None and str(model_id).strip():
@@ -289,6 +318,7 @@ def create_app(
                 ))
             except ValueError as exc:
                 return {'ok': False, 'error': str(exc)}, 400
+            needs_restart = True
 
         if not updates:
             return {'ok': True, 'restart': False, 'env': {}}
@@ -300,16 +330,25 @@ def create_app(
                 'ok': False,
                 'error': f'не удалось записать {camera_control.env_file_path()}: {exc}',
             }, 500
+        if image_applied and tuner is not None and applied_image is not None:
+            tuner.set_settings(applied_image)
         os.environ.update(updates)
         log.info('настройки: %s', updates)
-        camera_control.schedule_restart()
-        return {
+        result = {
             'ok': True,
-            'restart': True,
+            'restart': needs_restart,
             'env': updates,
+            'image': applied_image.values() if applied_image is not None else None,
             'rotation': int(updates.get('CAM_ROTATE', config.cam_rotate)),
             'flip': updates.get('CAM_FLIP', config.cam_flip),
         }
+        if not needs_restart:
+            if image_applied and tuner is not None:
+                gains = tuner.wb_info()
+                result['wb_gains'] = {'r': gains[0], 'g': gains[1], 'b': gains[2]}
+            return result
+        camera_control.schedule_restart()
+        return result
 
     @app.route('/cameras')
     def cameras() -> dict:
