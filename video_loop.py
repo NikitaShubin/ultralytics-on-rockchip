@@ -67,6 +67,10 @@ class VideoLoop:
     # общий тюнер для камеры и цикла сервиса, меняется из веб-меню без
     # перезапуска процесса.
     _tuner: ImageTuner | None = None
+    # Кадр «как есть» (до цветокоррекции/шума/резкости) — для сравнения в меню:
+    # держим копию только пока её запрашивает веб-интерфейс.
+    _raw_frame: np.ndarray | None = None
+    _raw_until: float = 0.0
 
     def register_consumer(self, cb: Callable[[DetectorFrame], None]) -> None:
         """Регистрация callback для получения каждого обработанного кадра."""
@@ -150,13 +154,23 @@ class VideoLoop:
             # Живые настройки изображения: для CSI баланс белого уже сделан
             # в потоке камеры (до статистики AE), для остальных источников —
             # здесь. Цвет/тон/резкость применяются ко всем одинаково.
+            keep_raw = False
             if self._tuner is not None:
                 if self._cam is None or not self._cam.provides_wb:
                     frame = self._tuner.white_balance(frame)
+                # Копия «как есть» (уже после баланса белого, но без цвета,
+                # шума и резкости) — только пока её просит веб-интерфейс:
+                # кнопка «оригинал» в превью настроек.
+                keep_raw = time.monotonic() < self._raw_until
+                raw_frame = frame.copy() if keep_raw else None
                 frame = self._tuner.apply(frame)
             # Ориентация до инференса: детектор, постпроцесс, трекер и UI
             # работают уже в «правильной» ориентации (координаты совпадают).
             frame = self._orient_frame(frame)
+            if keep_raw and raw_frame is not None:
+                # Ориентация та же, что у основного кадра, иначе координаты
+                # участка в превью не совпадут с картинкой.
+                self._raw_frame = self._orient_frame(raw_frame)
             process_start = time.monotonic()
             try:
                 self._ensure_conf()
@@ -308,6 +322,20 @@ class VideoLoop:
         if self._tuner is None:
             self._tuner = ImageTuner()
         return self._tuner
+
+    def raw_jpeg(self) -> bytes | None:
+        """JPEG кадра БЕЗ цветокоррекции, шума и резкости (для сравнения).
+
+        Каждый вызов продлевает окно, в котором цикл захвата держит копию:
+        лишних копий кадра нет, пока превью «оригинал» не открыто.
+        """
+        self._raw_until = time.monotonic() + 3.0
+        raw = self._raw_frame
+        if raw is None:
+            return None
+        ok, jpeg = cv2.imencode(
+            '.jpg', raw, [cv2.IMWRITE_JPEG_QUALITY, self.config.jpeg_quality])
+        return jpeg.tobytes() if ok else None
 
     def stop(self) -> None:
         """Сигнал на остановку цикла."""

@@ -203,6 +203,16 @@ def create_app(
     @app.route('/frame')
     def frame() -> Response:
         nonlocal _last_jpeg, _last_frame_id, _last_frame_time
+        # `?raw=1` — кадр до цветокоррекции/шума/резкости: меню настроек
+        # показывает его рядом с обработанным, чтобы видеть вклад эффектов.
+        if loop is not None and request.args.get('raw'):
+            raw = loop.raw_jpeg()
+            if raw is not None:
+                return Response(raw, mimetype='image/jpeg', headers={
+                    'Cache-Control': 'no-cache, no-store, must-revalidate',
+                    'X-Frame-Id': str(_last_frame_id),
+                    'X-Frame-Raw': '1',
+                })
         if _last_jpeg is None:
             return Response(_make_no_cam_placeholder(), mimetype='image/jpeg')
         headers = {
