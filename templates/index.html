@@ -46,6 +46,7 @@ canvas { display: block; }
   pointer-events: none; opacity: .9;
 }
 #info .dim { color: var(--muted); }
+#info .warn { color: var(--warn); }
 #info .sep { width: 1px; height: 12px; background: rgba(255, 255, 255, .14); }
 
 /* --- шестерёнка --- */
@@ -115,7 +116,7 @@ dialog#settings[open] { display: flex; flex-direction: column; animation: pop .1
 .tab:focus-visible { outline: none; box-shadow: var(--focus); }
 
 /* тело */
-.sheet-body { padding: 0 18px 4px; overflow: auto; flex: 1; }
+.sheet-body { --sheet-pad: 18px; padding: 0 var(--sheet-pad) 4px; overflow: auto; flex: 1; }
 .pane { display: none; flex-direction: column; gap: 16px; padding-top: 16px; }
 .pane.active { display: flex; }
 
@@ -128,6 +129,7 @@ dialog#settings[open] { display: flex; flex-direction: column; animation: pop .1
   font-variant-numeric: tabular-nums;
 }
 .hint { color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+.hint.raw { color: var(--warn); }
 
 select, input[type="text"] {
   width: 100%; min-width: 0; padding: 8px 10px;
@@ -178,26 +180,20 @@ input[type="range"]::-moz-range-thumb {
 }
 .gains b { color: var(--text); font-weight: 600; }
 
-/* превью 1:1: шум, артефакты и резкость видны в натуральном масштабе */
-.zoom { display: flex; flex-direction: column; gap: 8px; }
-/* Вкладка «Изображение»: превью слева, ползунки справа. Превью липкое —
-   оно не уходит из виду, когда список настроек прокручивают до конца. */
-.pane[data-pane="image"].active {
-  display: grid;
-  grid-template-columns: minmax(0, 320px) minmax(180px, 1fr);
-  gap: 14px 18px; align-items: start;
-}
-.pane[data-pane="image"] > .pane-note { grid-column: 1 / -1; }
-.pane[data-pane="image"] > .zoom {
-  grid-column: 1; grid-row: 2;
+/* превью 1:1: шум, артефакты и резкость видны в натуральном масштабе.
+   Один столбец: окно осмотра прилипает к верху, настройки уходят под него. */
+.zoom {
   position: sticky; top: 0; z-index: 2;
-  padding-bottom: 10px; background: var(--surface);
-  /* Мягкая тень: прокручиваемые поля уходят под превью, а не обрываются. */
-  box-shadow: 0 8px 12px -10px rgba(0, 0, 0, .85);
+  display: flex; flex-direction: column; gap: 8px;
+  /* Во всю ширину окна: прокручиваемые поля не выглядывают по краям. */
+  margin: 0 calc(-1 * var(--sheet-pad)) 2px;
+  padding: 12px var(--sheet-pad) 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  box-shadow: 0 10px 14px -12px rgba(0, 0, 0, .9);
 }
-.pane[data-pane="image"] > #image-controls { grid-column: 2; grid-row: 2; min-width: 0; }
 .zoom-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.zoom-head > span { font-size: 13px; }
+.zoom-head > span { font-size: 13px; color: var(--text); }
 .zoom-head .seg { margin-left: auto; }
 .zoom-head .seg button { min-width: 42px; padding: 5px 9px; font-size: 12px; }
 .zoom-orig {
@@ -207,8 +203,8 @@ input[type="range"]::-moz-range-thumb {
 .zoom-orig input { width: 15px; height: 15px; accent-color: var(--accent); }
 .zoom-orig input:focus-visible { outline: none; box-shadow: var(--focus); }
 .zoom-wrap { display: flex; justify-content: center; }
+/* Размер холста задаётся из JS ровно в пикселях кадра: 1× = 1:1 без пересчёта. */
 .zoom canvas {
-  width: min(320px, 100%); height: auto; aspect-ratio: 4 / 3;
   image-rendering: pixelated; cursor: grab; touch-action: none;
   border: 1px solid var(--border); border-radius: 8px; background: #000;
 }
@@ -255,16 +251,10 @@ input[type="range"]::-moz-range-thumb {
 .btn:disabled { opacity: .45; cursor: default; }
 .btn[hidden] { display: none; }
 
-@media (max-width: 600px) {
-  /* Узкий экран: превью над настройками, но по-прежнему липкое. */
-  .pane[data-pane="image"].active { display: flex; }
-  .pane[data-pane="image"] > .zoom { position: sticky; top: 0; }
-}
-
 @media (max-width: 560px) {
   .sheet-head { padding: 13px 14px 0; }
   .tabs { padding: 8px 8px 0; }
-  .sheet-body { padding: 0 14px 2px; }
+  .sheet-body { --sheet-pad: 14px; padding: 0 var(--sheet-pad) 2px; }
   .pane { padding-top: 14px; }
   .sheet-foot { padding: 10px 14px 13px; flex-wrap: wrap; }
   #set-status { flex-basis: 100%; order: -1; }
@@ -337,9 +327,9 @@ input[type="range"]::-moz-range-thumb {
           </div>
         </div>
         <div class="zoom-wrap">
-          <canvas id="zoom-canvas" width="320" height="240" aria-label="Превью кадра в натуральном масштабе"></canvas>
+          <canvas id="zoom-canvas" width="320" height="240" title="Колесо мыши — масштаб, перетаскивание — участок" aria-label="Превью кадра в натуральном масштабе"></canvas>
         </div>
-        <p class="hint" id="zoom-hint">Натуральный масштаб: перетащите по картинке, чтобы выбрать участок.</p>
+        <p class="hint" id="zoom-hint">Колесо мыши — масштаб, перетаскивание — участок.</p>
       </div>
       <div id="image-controls"></div>
     </div>
@@ -470,7 +460,24 @@ function setStatusText(text, kind) {
 }
 
 function sameJSON(a, b) {
-  return JSON.stringify(a) === JSON.stringify(b);
+  // Сравнение без учёта порядка ключей и «хвостов» float: сервер возвращает
+  // числа в полной точности, а ползунок — Number("2.2"). Иначе состояние
+  // считалось бы «уже применённым» (или наоборот «всегда новым») зря.
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  const ka = Object.keys(a).sort();
+  const kb = Object.keys(b).sort();
+  if (ka.length !== kb.length) return false;
+  if (ka.some((key, i) => key !== kb[i])) return false;
+  return ka.every((key) => {
+    const va = a[key];
+    const vb = b[key];
+    if (va === vb) return true;
+    if (typeof va === 'number' && typeof vb === 'number') {
+      return Math.abs(va - vb) < 1e-6;
+    }
+    return false;
+  });
 }
 
 function formatValue(control, value) {
@@ -745,6 +752,7 @@ function updateGains(gains) {
 let liveTimer = null;
 let liveInFlight = null;
 let liveNext = null;
+let liveRetry = 0;
 
 function scheduleLive(delay) {
   if (liveTimer) clearTimeout(liveTimer);
@@ -754,31 +762,70 @@ function scheduleLive(delay) {
   }, delay == null ? 130 : delay);
 }
 
-async function postJSON(url, payload) {
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  const data = await resp.json().catch(() => ({}));
-  if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
-  return data;
+async function postJSON(url, payload, timeoutMs) {
+  // Потолок на запрос: если бэкенд не ответил (перезапуск, зависший поток),
+  // цепочка живых изменений не должна залипать навсегда.
+  const limit = timeoutMs || 8000;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), limit);
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+    return data;
+  } catch (e) {
+    if (e.name === 'AbortError') {
+      throw new Error('бэкенд не ответил за ' + Math.round(limit / 1000) + ' с');
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function sendLive(payload) {
   if (liveInFlight) { liveNext = payload; return liveInFlight; }
-  liveInFlight = (async () => {
-    if (imageApplied && sameJSON(payload, imageApplied)) return;
-    setStatusText('применение…', 'busy');
+  // Ничего не изменилось — отправлять нечего. ВАЖНО: проверка стоит ДО
+  // `liveInFlight = ...`. Раньше она была внутри задачи и выходила по `return`
+  // мимо `try/finally`, поэтому «применено» больше никогда не сбрасывалось:
+  // первый же повтор значения (событие `change` после `input`, возврат ползунка
+  // к уже применённому) навсегда оставлял liveInFlight взведённым — все
+  // следующие изменения складывались в liveNext и не уходили на сервер. Именно
+  // это выглядело как «интерфейс оторвался от бэкенда» (Ctrl+R лечил, пока
+  // совпадение значений не повторялось).
+  if (imageApplied && sameJSON(payload, imageApplied)) {
+    liveNext = null;
+    setStatusText('применено', 'ok');
+    return Promise.resolve();
+  }
+  let task = null;
+  task = (async () => {
     try {
+      setStatusText('применение…', 'busy');
       const data = await postJSON('/settings', { image: payload });
       imageApplied = payload;
+      liveRetry = 0;
       setStatusText('применено', 'ok');
       updateGains(data.wb_gains);
     } catch (e) {
+      // Не применено — значит и «применённым» это считать нельзя: следующее
+      // изменение обязано уйти на сервер, а текущее состояние доотправится
+      // само (пара попыток: сервис мог перезапускаться).
+      imageApplied = null;
       setStatusText('ошибка: ' + e.message, 'err');
+      if (liveRetry < 2) {
+        liveRetry += 1;
+        scheduleLive(1500);
+      }
     } finally {
-      liveInFlight = null;
+      // Снимаем признак «в полёте» ВСЕГДА (даже если тело упало до первого
+      // await) — иначе очередь живых изменений замирает навсегда.
+      if (liveInFlight === task) liveInFlight = null;
       if (liveNext) {
         const next = liveNext;
         liveNext = null;
@@ -786,12 +833,24 @@ function sendLive(payload) {
       }
     }
   })();
-  return liveInFlight;
+  liveInFlight = task;
+  return task;
 }
 
 async function waitLive() {
   while (liveInFlight) await liveInFlight;
 }
+
+// Сторож: пока меню открыто, раз в 4 с сверяем «что на ползунках» с тем, что
+// сервер уже принял. Если очередное изменение потерялось (оборванный запрос,
+// перезапуск сервиса, молчаливый сбой) — оно доедет само, без перезагрузки
+// страницы. Контролы применяются вживую, поэтому сверка безопасна.
+setInterval(() => {
+  if (!dialog.open || loading || liveInFlight || liveTimer) return;
+  const payload = collectImage();
+  if (imageApplied && sameJSON(payload, imageApplied)) return;
+  sendLive(payload);
+}, 4000);
 
 function resetImage() {
   const defaults = {};
@@ -864,7 +923,26 @@ async function zoomTick() {
   }
 }
 
+// Холст превью ровно в пикселях кадра: при 1× один пиксель кадра равен
+// одному пикселю экрана — шум и мыло видны такими, какие они есть.
+function sizeZoomFrame(img) {
+  const box = zoomCanvas.parentElement;
+  const avail = Math.max(160, Math.floor(box ? box.clientWidth : 320));
+  const aspect = (img.width && img.height) ? img.height / img.width : 0.75;
+  let w = Math.min(avail, 420);
+  let h = Math.round(w * aspect);
+  const maxH = 240;  // выше — настройки уезжают за нижний край окна
+  if (h > maxH) { h = maxH; w = Math.round(h / aspect); }
+  if (zoomCanvas.width !== w || zoomCanvas.height !== h) {
+    zoomCanvas.width = w;
+    zoomCanvas.height = h;
+    zoomCanvas.style.width = w + 'px';
+    zoomCanvas.style.height = h + 'px';
+  }
+}
+
 function drawZoom(img) {
+  sizeZoomFrame(img);
   const cw = zoomCanvas.width;
   const ch = zoomCanvas.height;
   const cropW = Math.max(1, Math.round(cw / zoomFactor));
@@ -877,15 +955,35 @@ function drawZoom(img) {
   zoomCtx.imageSmoothingEnabled = false;
   zoomCtx.clearRect(0, 0, cw, ch);
   zoomCtx.drawImage(img, x, y, cropW, cropH, 0, 0, cw, ch);
+  const isRaw = zoomRawBox.checked;
+  zoomHint.classList.toggle('raw', isRaw);
   zoomHint.textContent =
     `${cropW}×${cropH} px из ${img.width}×${img.height} · ` +
-    (zoomRawBox.checked ? 'без обработки' : 'как в трансляции');
+    `${zoomFactor.toFixed(1)}× · ` +
+    (isRaw ? 'без обработки (оригинал)' : 'как в трансляции');
 }
 
-function setZoomFactor(factor) {
-  zoomFactor = factor;
+// Смена масштаба. `anchor` — точка под курсором (0…1 по стороне превью):
+// при прокрутке колесом она остаётся на месте, поэтому видно, куда «въехали».
+function setZoomFactor(factor, anchor) {
+  const next = Math.min(8, Math.max(1, factor));
+  if (anchor && zoomFrame.w && zoomFrame.h && zoomImg.complete) {
+    const cropW = Math.max(1, Math.round(zoomCanvas.width / next));
+    const cropH = Math.max(1, Math.round(zoomCanvas.height / next));
+    const sx = zoomFrame.w * zoomCenter.x +
+               (anchor.u - 0.5) * (zoomCanvas.width / zoomFactor);
+    const sy = zoomFrame.h * zoomCenter.y +
+               (anchor.v - 0.5) * (zoomCanvas.height / zoomFactor);
+    zoomCenter.x = Math.min(1, Math.max(0,
+      (sx + (0.5 - anchor.u) * cropW) / zoomFrame.w));
+    zoomCenter.y = Math.min(1, Math.max(0,
+      (sy + (0.5 - anchor.v) * cropH) / zoomFrame.h));
+  }
+  zoomFactor = next;
   for (const btn of zoomScaleBox.querySelectorAll('button[data-zoom]')) {
-    btn.setAttribute('aria-pressed', String(Number(btn.dataset.zoom) === factor));
+    const preset = Number(btn.dataset.zoom);
+    btn.setAttribute('aria-pressed',
+                     String(Math.abs(preset - next) < 0.01));
   }
   if (zoomFrame.w && zoomImg.complete) drawZoom(zoomImg);
 }
@@ -898,6 +996,20 @@ zoomRawBox.addEventListener('change', () => {
   stopZoom();
   startZoom();
 });
+
+// Колесо мыши — плавный зум к курсору (1×…8×). Кнопки 1×/2×/4× остаются
+// точками привязки: 1× — пиксель кадра равен пикселю экрана.
+zoomCanvas.addEventListener('wheel', (event) => {
+  if (!zoomFrame.w) return;
+  event.preventDefault();
+  const rect = zoomCanvas.getBoundingClientRect();
+  const u = rect.width
+    ? Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)) : 0.5;
+  const v = rect.height
+    ? Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)) : 0.5;
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1;
+  setZoomFactor(zoomFactor * Math.pow(1.0015, -event.deltaY * unit), { u, v });
+}, { passive: false });
 
 // Перетаскивание: тянем картинку, участок следует за курсором/пальцем.
 zoomCanvas.addEventListener('pointerdown', (event) => {
@@ -1033,6 +1145,8 @@ async function cancelSettings() {
     if (imageInitial && !sameJSON(collectImage(), imageInitial)) {
       await postJSON('/settings', { image: imageInitial });
     }
+    // Сервер снова держит исходные значения — сторож не должен их затирать.
+    if (imageInitial) imageApplied = Object.assign({}, imageInitial);
   } catch (e) {
     // Откат не удался — просто закрываем; значения останутся в .env.
   }
@@ -1149,13 +1263,21 @@ function fitCanvas() {
   viewScale = w / canvas.width;
 }
 
-window.addEventListener('resize', () => { if (canvas.width) fitCanvas(); });
+window.addEventListener('resize', () => {
+  if (canvas.width) fitCanvas();
+  if (zoomFrame.w && zoomImg.complete) drawZoom(zoomImg);
+});
 
 function renderInfo(objData, frameId) {
   const idText = frameId >= 0 ? `#${frameId}` : '?';
   const count = (objData.objects || []).length;
+  // Кадры перестали приходить — это не «настройки не работают»: так видно
+  // сразу, что дело в камере/сервисе, а не в интерфейсе.
+  const fps = objData.stale
+    ? '<span class="warn">нет кадров</span>'
+    : `<span>${serverFps.toFixed(1)} fps</span>`;
   info.innerHTML =
-    `<span>${serverFps.toFixed(1)} fps</span>` +
+    fps +
     `<span class="sep"></span>` +
     `<span class="dim">клиент ${clientFps.toFixed(1)}</span>` +
     `<span class="sep"></span>` +
@@ -1180,6 +1302,10 @@ async function poll() {
       }
     }
     const frameId = parseInt(frameResp.headers.get('X-Frame-Id') || '-1', 10);
+    // Счётчик кадров может начаться заново (перезапуск пайплайна без execv,
+    // смена модели через /reload) — иначе «ждём кадр новее» залипает навсегда
+    // и картинка выглядит замершей при живом сервисе.
+    if (frameId >= 0 && frameId < lastFrameId) lastFrameId = -1;
     if (frameId <= lastFrameId && frameId >= 0) { setTimeout(poll, 50); return; }
     const frameBlob = await frameResp.blob();
     serverFps = objData.fps || 0;
