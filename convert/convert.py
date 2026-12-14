@@ -531,6 +531,59 @@ def _download(url, dst):
     return False
 
 
+def _registry_model_names() -> set[str]:
+    """Действительно существующие имена: реестр benchmark + weights модели."""
+    names: set[str] = set()
+    try:
+        from benchmark.models import FULL
+        names.update(model.name for model in FULL)
+    except Exception:  # noqa: BLE001 — реестра может не быть (отдельный образ)
+        pass
+    try:
+        if WEIGHTS_DIR.is_dir():
+            names.update(p.stem for p in WEIGHTS_DIR.iterdir())
+    except OSError:
+        pass
+    return names
+
+
+def _typo_hint(stem: str) -> str:
+    """Подсказка при опечатке в имени модели (иначе получаем 404 на каждый файл).
+
+    `./deploy.sh ylol26n-seg` — имя не существует ни в релизах ultralytics, ни
+    в кеше: три попытки загрузки дают 404 и невнятное «.pt файл не найден».
+    Здесь ищем ближайшие настоящие имена и печатаем их сразу.
+
+    Пустая строка — имя настоящее (или встретилось в реестре/weights); кеш в
+    проверку НЕ входит: неудачный запуск создаёт `cache/<опечатка>/` и иначе
+    опечатка «легализуется» собственным мусорным каталогом.
+    """
+    import difflib
+    known = _registry_model_names()
+    if stem in known:
+        return ''
+    candidates = set(known)
+    try:
+        if CACHE_DIR.is_dir():
+            candidates.update(p.stem for p in CACHE_DIR.iterdir())
+            candidates.update(p.name for p in CACHE_DIR.iterdir() if p.is_dir())
+    except OSError:
+        pass
+    matches = difflib.get_close_matches(
+        stem, sorted(candidates - {stem}), n=3, cutoff=0.6)
+    if not matches:
+        return (f"модель '{stem}' не найдена; проверьте имя "
+                f"(список известных: benchmark/models.py)")
+    return (f"возможно, опечатка в имени модели '{stem}'; похожие: "
+            + ", ".join(matches))
+
+
+def _with_hint(text: str, stem: str) -> str:
+    """Дописать к сообщению подсказку об опечатке (если она есть)."""
+    hint = _typo_hint(stem)
+    return f"{text} — {hint}" if hint else text
+
+
 # ---------------------------------------------------------------------------
 # PT resolution (with cache)
 # ---------------------------------------------------------------------------
@@ -586,6 +639,7 @@ def resolve_pt(name: str) -> str:
         if _download(url, str(dst)):
             return str(dst)
 
+    log(f"[PT] не удалось получить {name}. {_typo_hint(stem)}".rstrip())
     return str(dst)
 
 
@@ -1159,7 +1213,8 @@ def run_convert(model_input: str, quantize: str, info: dict | None = None) -> Pa
                 pt = resolved
 
         if not pt.exists():
-            raise RuntimeError(f".pt файл не найден для {model_name}")
+            raise RuntimeError(_with_hint(
+                f".pt файл не найден для {model_name}", model_name))
 
         log("Экспорт ONNX (RK-opt)")
         onnx_path = export_onnx_only(str(pt))
@@ -1253,7 +1308,8 @@ def run_convert(model_input: str, quantize: str, info: dict | None = None) -> Pa
             if resolved != pt:
                 shutil.copy2(str(resolved), str(pt))
         else:
-            raise RuntimeError(f".pt файл не найден для {model_name}")
+            raise RuntimeError(_with_hint(
+                f".pt файл не найден для {model_name}", model_name))
 
     # Определяем info
     if info is None:
