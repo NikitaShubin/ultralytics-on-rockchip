@@ -72,11 +72,38 @@ class Pipeline:
         if self._postprocess is None:
             raise RuntimeError('postprocess.py должен определять функцию postprocess()')
         self.input_size = self._backend.input_size
+        self._warn_stale_postprocess(post_path)
         log.info(
             'постпроцесс загружен из %s (input_size=%s)',
             post_path,
             self.input_size,
         )
+
+    @staticmethod
+    def _warn_stale_postprocess(post_path: Path) -> None:
+        """Предупредить о постпроцессе, сгенерированном до фикса масок.
+
+        До 2026-10-22 (96ca193) full-res маска сегментации ужималась из
+        letterbox-пространства (160×160) сразу в кадр и обрезалась рамкой bbox:
+        маска выходила сплюснутой (по вертикали в orig_h/input_size раз),
+        сдвинутой вверх и «короткой» снизу — при этом bbox был правильный.
+        Кэш моделей переживает обновление образа, поэтому такой файл мог
+        остаться на другой плате (например, 192.168.162.169) и выглядеть как
+        «баг отрисовки» в браузере. Лечится перегенерацией постпроцесса
+        (`./deploy.sh <модель>` или фаза convert в benchmark).
+        """
+        try:
+            source = post_path.read_text(encoding='utf-8', errors='ignore')
+        except OSError:
+            return
+        if 'mask_crop[by1:by2' in source:
+            log.warning(
+                'ВНИМАНИЕ: постпроцесс %s сгенерирован СТАРЫМ конвертером '
+                '(маски сегментации сжимаются и обрезаются по bbox). '
+                'Перегенерируйте его: ./deploy.sh <модель>  '
+                '(или make bench-model M=<модель>)',
+                post_path,
+            )
 
     def reload(self, model_name: str = '', backend: str | None = None,
                rknn_suffix: str | None = None) -> None:

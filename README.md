@@ -353,6 +353,7 @@ overlays=opi5pro-cam1 opi5pro-cam2 imx415-cam1 imx415-cam2
 | в меню **⚙** нет камер | проверьте `/cameras`; CSI-узлы появляются только после оверлеев, USB — после `CAM_MODE=usb`/`auto` |
 | `no such file: /usr/lib/librknnrt.so` | `make rknn-setup` |
 | сервис не вернулся после перезагрузки | `sudo systemctl enable docker`, `make rknn-setup` (юнит rknn_server) |
+| сегменты «сплюснуты» и не прижаты к bbox (bbox правильный) | постпроцесс в кеше модели сгенерирован старым конвертером: `make pp-check`, затем `./deploy.sh <модель>` |
 
 Проверка источника камеры и модели в работающем сервисе:
 

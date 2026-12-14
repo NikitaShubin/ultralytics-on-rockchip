@@ -1,5 +1,5 @@
 .PHONY: setup bench bench-pilot bench-model report rknn-setup rknn-check reid-setup \
-	csi-dtbo csi-setup csi-status csi-enable csi-check csi-probe
+	csi-dtbo csi-setup csi-status csi-enable csi-check csi-probe pp-check
 
 # Полная подготовка чистой платы одной командой (нужен root, скрипт сам
 # вызовет sudo). После неё — перезагрузка, затем ./deploy.sh <модель>.
@@ -62,6 +62,14 @@ csi-check:
 CSI_PROBE_ARGS ?=
 csi-probe:
 	./tools/setup_csi.sh probe $(CSI_PROBE_ARGS)
+
+
+# Свежесть постпроцессов в model/ и cache/: кэш моделей переживает обновление
+# образа, поэтому файл, сгенерированный старым конвертером, незаметно меняет
+# поведение сервиса (так маски сегментации «сплющивались» на второй плате).
+# Код возврата 1 — есть устаревшие, лечится ./deploy.sh <модель>.
+pp-check:
+	python3 tools/check_postprocess.py
 
 
 # Полный прогон всех моделей из benchmark/results (convert+validate+bench+eval)
